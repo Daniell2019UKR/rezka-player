@@ -47,7 +47,8 @@ struct App {
     cache_limit: u64,
     item_limit: u64,
     jobs: Mutex<BTreeMap<String, Job>>,
-    ingest: Semaphore,
+    rezka_ingest: Semaphore,
+    youtube_ingest: Semaphore,
     catalog: Mutex<BTreeMap<String, CatalogTitle>>,
     playback: Mutex<Option<(Selection, rezka::Playback, Instant)>>,
 }
@@ -172,7 +173,8 @@ async fn main() -> Result<()> {
         cache_limit,
         item_limit,
         jobs: Mutex::new(jobs),
-        ingest: Semaphore::new(1),
+        rezka_ingest: Semaphore::new(1),
+        youtube_ingest: Semaphore::new(1),
         catalog: Mutex::default(),
         playback: Mutex::default(),
     });
@@ -446,8 +448,11 @@ async fn queue(app: Arc<App>, id: String, source: Source) -> ApiResult<JobStatus
     drop(jobs);
     let new_id = id.clone();
     tokio::spawn(async move {
-        let _permit = app
-            .ingest
+        let capacity = match &source {
+            Source::Rezka(_) => &app.rezka_ingest,
+            Source::YouTube(_) => &app.youtube_ingest,
+        };
+        let _permit = capacity
             .acquire()
             .await
             .expect("ingest semaphore lives with app");
@@ -674,7 +679,12 @@ async fn ingest(app: &App, id: &str, source: &Source) -> Result<()> {
                 set_phase(app, id, Phase::Streaming).await;
                 published = true;
             }
-            sleep(Duration::from_secs(1)).await;
+            sleep(if published {
+                Duration::from_secs(1)
+            } else {
+                Duration::from_millis(250)
+            })
+            .await;
         }
         ensure!(!published, "stream interrupted after publication");
         let mut entries = fs::read_dir(&path).await?;

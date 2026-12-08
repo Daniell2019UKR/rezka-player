@@ -105,7 +105,7 @@ private class AdaptiveRanges(
     }
 
     private fun openRange() {
-        val bytes = (meter.bitrateEstimate / 4).coerceIn(24_576L, 524_288L)
+        val bytes = (meter.bitrateEstimate / 4).coerceIn(24_576L, 2_097_152L)
         val length = minOf(end - position, bytes)
         val count = upstream.open(original.subrange(position - original.position, length))
         val total = upstream.responseHeaders.entries

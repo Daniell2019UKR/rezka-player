@@ -1,15 +1,11 @@
 package ua.goida.rezkaplayer
 
-import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.SharedPreferences
 import android.content.res.Configuration
-import android.net.Uri
 import android.os.Bundle
 import android.os.SystemClock
 import android.view.WindowManager
-import android.webkit.WebView
-import android.webkit.WebViewClient
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
@@ -100,7 +96,6 @@ private fun App(prefs: SharedPreferences, shared: String, foreground: Boolean) {
     var page by rememberSaveable { mutableStateOf(if (token.isEmpty()) "settings" else "rezka") }
     var query by rememberSaveable { mutableStateOf("") }
     var youtube by rememberSaveable { mutableStateOf("") }
-    var filmId by rememberSaveable { mutableStateOf<String?>(null) }
     var movies by remember { mutableStateOf<List<Movie>>(emptyList()) }
     var movie by remember { mutableStateOf<Movie?>(null) }
     var dubs by remember { mutableStateOf<List<Dub>>(emptyList()) }
@@ -154,7 +149,7 @@ private fun App(prefs: SharedPreferences, shared: String, foreground: Boolean) {
         if (id != null) {
             changePage("youtube")
             youtube = link
-            filmId = null
+            if (token.isNotBlank()) watch = WatchTarget.YouTube(id)
         } else {
             changePage(if (token.isBlank()) "settings" else "rezka")
             query = link
@@ -253,7 +248,6 @@ private fun App(prefs: SharedPreferences, shared: String, foreground: Boolean) {
                                 if (id == null) {
                                     notice = "Проверьте ссылку на видео YouTube"
                                 } else {
-                                    filmId = null
                                     watch = WatchTarget.YouTube(id)
                                 }
                             }
@@ -261,13 +255,6 @@ private fun App(prefs: SharedPreferences, shared: String, foreground: Boolean) {
                         if (token.isBlank()) item {
                             TextButton({ changePage("settings") }) { Text("Подключить сервер") }
                         }
-                        item {
-                            TextButton(enabled = youtube.isNotBlank(), onClick = {
-                                filmId = youtubeId(youtube)
-                                notice = if (filmId == null) "Проверьте ссылку на видео YouTube" else ""
-                            }) { Text("Открыть встроенный плеер") }
-                        }
-                        filmId?.let { id -> item { YouTube(id, foreground) } }
                     }
                     else -> {
                         if (movie == null) {
@@ -534,37 +521,5 @@ private fun WatchScreen(target: WatchTarget, api: PlayerApi, settings: BufferSet
             Text(error, color = MaterialTheme.colorScheme.error)
             TextButton({ error = ""; networkFailure = false; attempt++ }) { Text("Повторить") }
         }
-    }
-}
-
-@Composable
-private fun YouTube(id: String, foreground: Boolean) {
-    val context = LocalContext.current
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        if (foreground) key(id) {
-            AndroidView(
-                factory = {
-                    WebView(it).apply {
-                        settings.javaScriptEnabled = true
-                        settings.domStorageEnabled = true
-                        settings.allowFileAccess = false
-                        settings.allowContentAccess = false
-                        webViewClient = WebViewClient()
-                        val frame = """<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1">
-                            <style>html,body,iframe{margin:0;width:100%;height:100%;border:0;background:#000}</style>
-                            <iframe title="YouTube" src="https://www.youtube.com/embed/$id?playsinline=1"
-                              referrerpolicy="strict-origin-when-cross-origin" allow="encrypted-media; picture-in-picture"></iframe>"""
-                        loadDataWithBaseURL("https://ua.goida.rezkaplayer", frame, "text/html", "UTF-8", null)
-                    }
-                },
-                onRelease = { it.stopLoading(); it.destroy() },
-                modifier = Modifier.fillMaxWidth().heightIn(min = 240.dp).aspectRatio(16f / 9f)
-            )
-        }
-        TextButton({
-            try {
-                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/watch?v=$id")))
-            } catch (_: ActivityNotFoundException) { }
-        }) { Text("Открыть в YouTube") }
     }
 }

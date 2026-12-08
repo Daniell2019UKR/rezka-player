@@ -108,13 +108,14 @@ class PlayerApi(val server: String, val token: String) {
         var job = load(path, body)
         val id = job.getString("id")
         while (true) {
-            when (job.getString("phase")) {
+            val phase = job.getString("phase")
+            when (phase) {
                 "streaming", "complete" -> return server.trimEnd('/') + "/media/$id/index.m3u8"
                 "failed" -> error("Сервер не смог подготовить видео")
                 "queued" -> onProgress("В очереди на сервере")
                 else -> onProgress("Сервер получает видео")
             }
-            delay(1200)
+            delay(if (phase == "preparing") 600 else 1200)
             job = load("/api/jobs/$id")
         }
     }
