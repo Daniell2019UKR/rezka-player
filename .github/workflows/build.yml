@@ -58,6 +58,18 @@ jobs:
             adb shell cat /sdcard/rezka-youtube.xml | grep -q 'Смотреть через сервер'
             if adb shell cat /sdcard/rezka-youtube.xml | grep -q 'Открыть встроенный плеер'; then exit 1; fi
             adb exec-out screencap -p > rezka-youtube.png
+            adb shell am force-stop ua.goida.rezkaplayer
+            printf '%s\n' '<map><string name="server">https://127.0.0.1:1</string><string name="token">00000000000000000000000000000000</string></map>' | adb shell -T "run-as ua.goida.rezkaplayer sh -c 'mkdir -p shared_prefs && cat > shared_prefs/player.xml'"
+            adb shell am start -W -a android.intent.action.SEND -t text/plain --es android.intent.extra.TEXT https://youtu.be/aqz-KE-bpKQ -n ua.goida.rezkaplayer/.MainActivity
+            adb shell uiautomator dump /sdcard/rezka-player.xml
+            adb exec-out cat /sdcard/rezka-player.xml > rezka-player.xml
+            python3 -c 'import re,subprocess,xml.etree.ElementTree as ET; nodes=ET.parse("rezka-player.xml").iter("node"); button=next(n for n in nodes if n.get("resource-id","").split("/")[-1] in ("exo_fullscreen","exo_minimal_fullscreen")); x,y,r,b=map(int,re.findall(r"\d+",button.attrib["bounds"])); subprocess.check_call(["adb","shell","input","tap",str((x+r)//2),str((y+b)//2)])'
+            adb shell uiautomator dump /sdcard/rezka-fullscreen.xml
+            adb exec-out cat /sdcard/rezka-fullscreen.xml | grep -q 'rotation="1"\|rotation="3"'
+            adb exec-out screencap -p > rezka-fullscreen.png
+            adb shell input keyevent 4
+            adb shell uiautomator dump /sdcard/rezka-player-exit.xml
+            adb exec-out cat /sdcard/rezka-player-exit.xml | grep -q 'Назад'
       - uses: actions/upload-artifact@v4
         if: inputs.emulator
         with:
@@ -65,6 +77,7 @@ jobs:
           path: |
             rezka-settings.png
             rezka-youtube.png
+            rezka-fullscreen.png
   server:
     runs-on: ubuntu-latest
     steps:
