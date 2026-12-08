@@ -84,7 +84,13 @@ class PlayerApi(val server: String, val token: String) {
         return (0 until values.length()).map(values::getString)
     }
 
-    suspend fun prepare(selection: Selection, onProgress: (String) -> Unit = {}): String {
+    suspend fun prepare(selection: Selection, onProgress: (String) -> Unit = {}): String =
+        prepare("/api/jobs", selection.json(), onProgress)
+
+    suspend fun prepareYouTube(id: String, onProgress: (String) -> Unit): String =
+        prepare("/api/youtube/jobs", JSONObject().put("video_id", id), onProgress)
+
+    private suspend fun prepare(path: String, body: JSONObject, onProgress: (String) -> Unit): String {
         suspend fun load(path: String, data: JSONObject? = null): JSONObject {
             var retryDelay = 750L
             while (true) {
@@ -99,12 +105,12 @@ class PlayerApi(val server: String, val token: String) {
                 }
             }
         }
-        var job = load("/api/jobs", selection.json())
+        var job = load(path, body)
         val id = job.getString("id")
         while (true) {
             when (job.getString("phase")) {
                 "streaming", "complete" -> return server.trimEnd('/') + "/media/$id/index.m3u8"
-                "failed" -> error("Сервер не смог подготовить выбранное качество")
+                "failed" -> error("Сервер не смог подготовить видео")
                 "queued" -> onProgress("В очереди на сервере")
                 else -> onProgress("Сервер получает видео")
             }

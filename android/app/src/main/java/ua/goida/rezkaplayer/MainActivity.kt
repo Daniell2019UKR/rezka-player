@@ -40,6 +40,11 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
+private sealed interface WatchTarget {
+    data class Rezka(val selection: Selection) : WatchTarget
+    data class YouTube(val id: String) : WatchTarget
+}
+
 class MainActivity : ComponentActivity() {
     private var shared by mutableStateOf("")
     private var foreground by mutableStateOf(false)
@@ -102,7 +107,7 @@ private fun App(prefs: SharedPreferences, shared: String, foreground: Boolean) {
     var pickedDub by remember { mutableStateOf<Dub?>(null) }
     var selection by remember { mutableStateOf<Selection?>(null) }
     var qualities by remember { mutableStateOf<List<String>>(emptyList()) }
-    var watch by remember { mutableStateOf<Selection?>(null) }
+    var watch by remember { mutableStateOf<WatchTarget?>(null) }
     var busy by remember { mutableStateOf(false) }
     var notice by remember { mutableStateOf("") }
     var operation by remember { mutableStateOf<Job?>(null) }
@@ -149,7 +154,7 @@ private fun App(prefs: SharedPreferences, shared: String, foreground: Boolean) {
         if (id != null) {
             changePage("youtube")
             youtube = link
-            filmId = id
+            filmId = null
         } else {
             changePage(if (token.isBlank()) "settings" else "rezka")
             query = link
@@ -243,10 +248,24 @@ private fun App(prefs: SharedPreferences, shared: String, foreground: Boolean) {
                             OutlinedTextField(youtube, { youtube = it }, label = { Text("Ссылка на видео YouTube") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                         }
                         item {
-                            BigButton("Открыть видео", youtube.isNotBlank()) {
+                            BigButton("Смотреть через сервер", youtube.isNotBlank() && token.isNotBlank()) {
+                                val id = youtubeId(youtube)
+                                if (id == null) {
+                                    notice = "Проверьте ссылку на видео YouTube"
+                                } else {
+                                    filmId = null
+                                    watch = WatchTarget.YouTube(id)
+                                }
+                            }
+                        }
+                        if (token.isBlank()) item {
+                            TextButton({ changePage("settings") }) { Text("Подключить сервер") }
+                        }
+                        item {
+                            TextButton(enabled = youtube.isNotBlank(), onClick = {
                                 filmId = youtubeId(youtube)
                                 notice = if (filmId == null) "Проверьте ссылку на видео YouTube" else ""
-                            }
+                            }) { Text("Открыть встроенный плеер") }
                         }
                         filmId?.let { id -> item { YouTube(id, foreground) } }
                     }
@@ -297,7 +316,7 @@ private fun App(prefs: SharedPreferences, shared: String, foreground: Boolean) {
                                 item != null -> {
                                     item { Text(item.episode?.toString() ?: "Качество видео", style = MaterialTheme.typography.titleLarge) }
                                     items(qualities) { quality ->
-                                        ChoiceRow(quality, "") { watch = item.copy(quality = quality) }
+                                        ChoiceRow(quality, "") { watch = WatchTarget.Rezka(item.copy(quality = quality)) }
                                     }
                                     if (!busy && qualities.isEmpty()) item {
                                         TextButton(onClick = { choose(item.dub, item.episode) }) { Text("Повторить запрос") }
@@ -364,24 +383,26 @@ private fun BufferSlider(label: String, value: Int, range: IntRange, update: (In
 
 @androidx.annotation.OptIn(UnstableApi::class)
 @Composable
-private fun WatchScreen(first: Selection, api: PlayerApi, settings: BufferSettings, foreground: Boolean, close: () -> Unit) {
+private fun WatchScreen(target: WatchTarget, api: PlayerApi, settings: BufferSettings, foreground: Boolean, close: () -> Unit) {
     val context = LocalContext.current
-    val playback = remember(first, api, settings) {
+    val first = (target as? WatchTarget.Rezka)?.selection
+    val title = first?.movie?.title ?: "YouTube"
+    val playback = remember(target, api, settings) {
         Playback(context, api, settings, Playback.cache(context))
     }
     val player = playback.player
-    var current by remember(first) { mutableStateOf(first) }
-    var status by remember(first) { mutableStateOf("Сервер получает видео") }
-    var nextStatus by remember(first) { mutableStateOf("") }
-    var error by remember(first) { mutableStateOf("") }
-    var buffered by remember(first) { mutableIntStateOf(0) }
-    var started by remember(first) { mutableStateOf(false) }
-    var initialTarget by remember(first) { mutableIntStateOf(settings.start) }
-    var ready by remember(first) { mutableStateOf(false) }
-    var attempt by remember(first) { mutableIntStateOf(0) }
-    var resumeOnStart by remember(first) { mutableStateOf(false) }
-    var networkFailure by remember(first) { mutableStateOf(false) }
-    val queued = remember(first) { mutableMapOf<Int, Selection>() }
+    var current by remember(target) { mutableStateOf(first) }
+    var status by remember(target) { mutableStateOf("Сервер получает видео") }
+    var nextStatus by remember(target) { mutableStateOf("") }
+    var error by remember(target) { mutableStateOf("") }
+    var buffered by remember(target) { mutableIntStateOf(0) }
+    var started by remember(target) { mutableStateOf(false) }
+    var initialTarget by remember(target) { mutableIntStateOf(settings.start) }
+    var ready by remember(target) { mutableStateOf(false) }
+    var attempt by remember(target) { mutableIntStateOf(0) }
+    var resumeOnStart by remember(target) { mutableStateOf(false) }
+    var networkFailure by remember(target) { mutableStateOf(false) }
+    val queued = remember(target) { mutableMapOf<Int, Selection>() }
 
     DisposableEffect(player) {
         val window = (context as? ComponentActivity)?.window
@@ -410,15 +431,18 @@ private fun WatchScreen(first: Selection, api: PlayerApi, settings: BufferSettin
         } else if (resumeOnStart) player.play()
     }
 
-    LaunchedEffect(first, attempt) {
+    LaunchedEffect(target, attempt) {
         if (ready) {
             player.prepare()
             return@LaunchedEffect
         }
         try {
-            val url = api.prepare(first) { status = it }
+            val url = when (target) {
+                is WatchTarget.Rezka -> api.prepare(target.selection) { status = it }
+                is WatchTarget.YouTube -> api.prepareYouTube(target.id) { status = it }
+            }
             status = "Наполняем буфер"
-            queued[0] = first
+            if (first != null) queued[0] = first
             player.setMediaSource(playback.source(url), 0L)
             player.prepare()
             ready = true
@@ -431,7 +455,7 @@ private fun WatchScreen(first: Selection, api: PlayerApi, settings: BufferSettin
 
     LaunchedEffect(current, ready) {
         if (!ready || settings.next == 0) return@LaunchedEffect
-        val next = current.next() ?: return@LaunchedEffect
+        val next = current?.next() ?: return@LaunchedEffect
         val index = player.currentMediaItemIndex + 1
         if (queued[index] == next) return@LaunchedEffect
         nextStatus = "Готовим следующую серию"
@@ -486,13 +510,15 @@ private fun WatchScreen(first: Selection, api: PlayerApi, settings: BufferSettin
         if (landscape) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 TextButton(close) { Text("Назад") }
-                Text(first.movie.title, style = MaterialTheme.typography.titleMedium, maxLines = 1)
+                Text(title, style = MaterialTheme.typography.titleMedium, maxLines = 1)
             }
         } else {
             TextButton(close) { Text("Назад") }
-            Text(first.movie.title, style = MaterialTheme.typography.headlineMedium)
+            Text(title, style = MaterialTheme.typography.headlineMedium)
         }
-        Text(listOfNotNull(current.episode?.toString(), current.quality).joinToString(" · "), color = MaterialTheme.colorScheme.onSurfaceVariant)
+        current?.let { item ->
+            Text(listOfNotNull(item.episode?.toString(), item.quality).joinToString(" · "), color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
         AndroidView(
             factory = { PlayerView(it).apply { this.player = player; controllerAutoShow = true } },
             modifier = Modifier.fillMaxWidth().then(if (landscape) Modifier.weight(1f) else Modifier.aspectRatio(16f / 9f))

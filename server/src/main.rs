@@ -92,6 +92,16 @@ struct Selection {
     quality: String,
 }
 
+enum Source {
+    Rezka(Selection),
+    YouTube(String),
+}
+
+#[derive(Deserialize)]
+struct YouTubeSelection {
+    video_id: String,
+}
+
 #[derive(Serialize)]
 struct JobStatus {
     id: String,
@@ -171,6 +181,7 @@ async fn main() -> Result<()> {
         .route("/api/tracks", get(tracks))
         .route("/api/qualities", post(qualities))
         .route("/api/jobs", post(prepare))
+        .route("/api/youtube/jobs", post(prepare_youtube))
         .route("/api/jobs/{id}", get(status))
         .route("/media/{id}/{file}", get(media_file))
         .route_layer(middleware::from_fn_with_state(app.clone(), authorize));
@@ -357,6 +368,26 @@ async fn prepare(
         "{:x}",
         Sha256::digest(serde_json::to_vec(&selection).expect("serialize selection"))
     );
+    queue(app, id, Source::Rezka(selection)).await
+}
+
+fn valid_youtube_id(id: &str) -> bool {
+    id.len() == 11
+        && id.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+}
+
+async fn prepare_youtube(
+    State(app): State<Arc<App>>,
+    Json(selection): Json<YouTubeSelection>,
+) -> ApiResult<JobStatus> {
+    if !valid_youtube_id(&selection.video_id) {
+        return Err(error(StatusCode::BAD_REQUEST, "Некорректный идентификатор YouTube"));
+    }
+    let id = format!("{:x}", Sha256::digest(format!("youtube:h264-v1:{}", selection.video_id)));
+    queue(app, id, Source::YouTube(selection.video_id)).await
+}
+
+async fn queue(app: Arc<App>, id: String, source: Source) -> ApiResult<JobStatus> {
     let mut jobs = app.jobs.lock().await;
     if let Some(job) = jobs.get_mut(&id) {
         if job.phase != Phase::Failed {
@@ -415,7 +446,7 @@ async fn prepare(
         set_phase(&app, &new_id, Phase::Preparing).await;
         let result = timeout(
             Duration::from_secs(6 * 60 * 60),
-            ingest(&app, &new_id, &selection),
+            ingest(&app, &new_id, &source),
         )
         .await;
         let path = app.root.join(&new_id);
@@ -470,20 +501,77 @@ async fn playlist_ready(path: &Path) -> bool {
         })
 }
 
-async fn ingest(app: &App, id: &str, selection: &Selection) -> Result<()> {
-    let playback = resolve(app, selection).await?;
+fn youtube_media_url(value: &Value) -> Result<reqwest::Url> {
+    let url = reqwest::Url::parse(value["url"].as_str().context("missing media URL")?)?;
+    ensure!(
+        url.scheme() == "https"
+            && url.host_str().is_some_and(|host| host.ends_with(".googlevideo.com"))
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.port().is_none(),
+        "unexpected YouTube media host"
+    );
+    Ok(url)
+}
+
+async fn youtube_input(id: &str) -> Result<tokio::process::Command> {
+    let output = timeout(Duration::from_secs(45), tokio::process::Command::new("python3")
+        .kill_on_drop(true)
+        .args([
+            "/opt/youtube-dl", "--ignore-config", "--no-playlist", "--no-warnings",
+            "--no-cache-dir", "--socket-timeout", "8", "--dump-single-json", "-f",
+            "bestvideo[vcodec^=avc1][ext=mp4]+bestaudio[ext=m4a]/best[vcodec^=avc1][ext=mp4]",
+            "--",
+            &format!("https://www.youtube.com/watch?v={id}"),
+        ]).output()).await??;
+    ensure!(output.status.success(), "youtube-dl could not resolve the video");
+    let metadata: Value = serde_json::from_slice(&output.stdout)?;
+    ensure!(
+        metadata["id"].as_str() == Some(id)
+            && metadata["duration"].as_f64().is_some_and(|duration| duration > 0.0)
+            && metadata["is_live"].as_bool() != Some(true),
+        "YouTube video is not a single recorded item"
+    );
+    let formats = metadata["requested_formats"].as_array().map_or_else(
+        || std::slice::from_ref(&metadata),
+        Vec::as_slice,
+    );
+    ensure!((1..=2).contains(&formats.len()), "unexpected number of YouTube tracks");
+    let mut command = tokio::process::Command::new("ffmpeg");
+    command.kill_on_drop(true).args(["-nostdin", "-loglevel", "error", "-y"]);
+    for format in formats {
+        let url = youtube_media_url(format)?;
+        command.args([
+            "-protocol_whitelist", "https,tcp,tls",
+            "-rw_timeout", "15000000", "-reconnect", "1",
+            "-reconnect_on_network_error", "1", "-reconnect_on_http_error", "429,5xx",
+            "-reconnect_delay_max", "8", "-i", url.as_str(),
+        ]);
+    }
+    command.args(["-map", "0:v:0", "-map", if formats.len() == 2 { "1:a:0" } else { "0:a:0?" }]);
+    Ok(command)
+}
+
+async fn ingest(app: &App, id: &str, source: &Source) -> Result<()> {
+    let commands = match source {
+        Source::Rezka(selection) => {
+            let playback = resolve(app, selection).await?;
+            let mut commands = app.rezka.stream_input(&playback, &selection.quality)?;
+            for command in &mut commands {
+                command.args(["-map", "0:v:0", "-map", "0:a:0?"]);
+            }
+            commands
+        }
+        Source::YouTube(video_id) => vec![youtube_input(video_id).await?],
+    };
     let path = app.root.join(id);
     fs::create_dir(&path).await?;
-    for mut command in app.rezka.stream_input(&playback, &selection.quality)? {
+    for mut command in commands {
         let mut diagnostics = tempfile::tempfile()?;
         command
             .current_dir(&path)
             .stderr(diagnostics.try_clone()?)
             .args([
-                "-map",
-                "0:v:0",
-                "-map",
-                "0:a:0?",
                 "-c",
                 "copy",
                 "-f",
@@ -610,6 +698,16 @@ async fn media_file(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn youtube_accepts_only_a_video_id_and_https_cdn_streams() {
+        assert!(valid_youtube_id("aqz-KE-bpKQ"));
+        assert!(!valid_youtube_id("https://youtu.be/aqz-KE-bpKQ"));
+        for invalid in ["http://rr1.googlevideo.com/v", "https://googlevideo.com.example.org/v", "https://x.googlevideo.com:8443/v", "https://a@x.googlevideo.com/v"] {
+            assert!(youtube_media_url(&json!({"url": invalid})).is_err());
+        }
+        assert!(youtube_media_url(&json!({"url": "https://rr1.googlevideo.com/v"})).is_ok());
+    }
 
     #[test]
     fn media_paths_only_allow_generated_names() {
