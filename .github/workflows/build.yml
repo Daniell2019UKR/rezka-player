@@ -29,11 +29,16 @@ jobs:
           sdk="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
           sdkmanager="$(find "$sdk/cmdline-tools" -type f -name sdkmanager -print -quit)"
           "$sdkmanager" "platforms;android-37.0"
-      - run: gradle -p android :app:assembleDebug
+      - run: gradle -p android :app:assembleDebug :app:assembleRelease
       - uses: actions/upload-artifact@v4
         with:
           name: rezka-player-android
           path: android/app/build/outputs/apk/debug/app-debug.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rezka-player-unsigned-release
+          path: android/app/build/outputs/apk/release/app-release-unsigned.apk
+          if-no-files-found: error
       - name: Enable emulator acceleration
         if: inputs.emulator || inputs.television
         run: |
