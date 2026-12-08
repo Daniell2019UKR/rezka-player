@@ -39,7 +39,7 @@ read_screen
 assert_focus "Название или ссылка YouTube"
 adb exec-out screencap -p > rezka-tv-search.png
 adb shell input keyevent KEYCODE_DPAD_CENTER
-adb shell input text Big%20Buck%20Bunny
+adb shell input text Big%sBuck%sBunny
 read_screen
 grep -q 'Big Buck Bunny' rezka-tv.xml
 

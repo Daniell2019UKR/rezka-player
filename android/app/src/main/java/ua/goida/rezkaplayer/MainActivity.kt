@@ -105,6 +105,7 @@ private fun App(prefs: SharedPreferences, shared: String, foreground: Boolean) {
     val television = LocalTelevision.current
     val scope = rememberCoroutineScope()
     val tvContent = remember { FocusRequester() }
+    val tvEntry = if (television) Modifier.focusRequester(tvContent) else Modifier
     var server by rememberSaveable {
         val saved = prefs.getString("server", null)
         mutableStateOf(if (saved == null || saved == "https://mac.west-bangus.ts.net:9449") "https://player.goida.pp.ua" else saved)
@@ -253,7 +254,7 @@ private fun App(prefs: SharedPreferences, shared: String, foreground: Boolean) {
             ) {
                 if (television) TvNavigation(page, tvContent, ::changePage)
                 LazyColumn(
-                    if (television) Modifier.weight(1f).fillMaxHeight().focusRequester(tvContent).focusRestorer()
+                    if (television) Modifier.weight(1f).fillMaxHeight().focusRestorer()
                     else Modifier.widthIn(max = 640.dp).fillMaxWidth(),
                     contentPadding = if (television) PaddingValues(top = 8.dp, bottom = 20.dp, start = 4.dp, end = 20.dp)
                     else PaddingValues(horizontal = 20.dp, vertical = 18.dp),
@@ -268,7 +269,7 @@ private fun App(prefs: SharedPreferences, shared: String, foreground: Boolean) {
                     when (page) {
                         "settings" -> {
                             item {
-                                OutlinedTextField(server, { server = it }, label = { Text("Адрес сервера") }, singleLine = true, modifier = Modifier.fillMaxWidth().tvKeyboard())
+                                OutlinedTextField(server, { server = it }, label = { Text("Адрес сервера") }, singleLine = true, modifier = Modifier.fillMaxWidth().then(tvEntry).tvKeyboard())
                             }
                             item {
                                 OutlinedTextField(token, { token = it }, label = { Text("Ключ доступа") }, visualTransformation = PasswordVisualTransformation(), singleLine = true, modifier = Modifier.fillMaxWidth().tvKeyboard())
@@ -301,7 +302,7 @@ private fun App(prefs: SharedPreferences, shared: String, foreground: Boolean) {
                                     singleLine = true,
                                     keyboardOptions = KeyboardOptions(imeAction = if (directLink) ImeAction.Go else ImeAction.Search),
                                     keyboardActions = KeyboardActions(onSearch = { submitYouTube() }, onGo = { submitYouTube() }),
-                                    modifier = Modifier.fillMaxWidth().tvKeyboard()
+                                    modifier = Modifier.fillMaxWidth().then(tvEntry).tvKeyboard()
                                 )
                             }
                             item {
@@ -323,7 +324,7 @@ private fun App(prefs: SharedPreferences, shared: String, foreground: Boolean) {
                         else -> {
                             if (movie == null) {
                                 item {
-                                    OutlinedTextField(query, { query = it }, label = { Text("Название или ссылка на Резку") }, singleLine = true, modifier = Modifier.fillMaxWidth().tvKeyboard())
+                                    OutlinedTextField(query, { query = it }, label = { Text("Название или ссылка на Резку") }, singleLine = true, modifier = Modifier.fillMaxWidth().then(tvEntry).tvKeyboard())
                                 }
                                 item {
                                     BigButton("Найти видео", query.isNotBlank() && !busy && token.isNotBlank()) {
@@ -359,7 +360,7 @@ private fun App(prefs: SharedPreferences, shared: String, foreground: Boolean) {
                                             pickedDub = null
                                         } else movie = null
                                         notice = ""
-                                    }) { Text("Назад") }
+                                    }, modifier = tvEntry) { Text("Назад") }
                                 }
                                 val item = selection
                                 val dub = pickedDub
