@@ -5,7 +5,7 @@ app=ua.goida.rezkaplayer
 adb install "$1"
 adb shell cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.LEANBACK_LAUNCHER -p "$app" |
   grep -F "$app/.MainActivity"
-adb shell am start -W -a android.intent.action.MAIN -c android.intent.category.LEANBACK_LAUNCHER -p "$app"
+adb shell am start -W -a android.intent.action.MAIN -c android.intent.category.LEANBACK_LAUNCHER -n "$app/.MainActivity"
 
 read_screen() {
   adb shell uiautomator dump /sdcard/rezka-tv.xml
