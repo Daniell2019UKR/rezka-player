@@ -268,10 +268,10 @@ private fun App(prefs: SharedPreferences, shared: String, foreground: Boolean) {
                     when (page) {
                         "settings" -> {
                             item {
-                                OutlinedTextField(server, { server = it }, label = { Text("Адрес сервера") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                                OutlinedTextField(server, { server = it }, label = { Text("Адрес сервера") }, singleLine = true, modifier = Modifier.fillMaxWidth().tvKeyboard())
                             }
                             item {
-                                OutlinedTextField(token, { token = it }, label = { Text("Ключ доступа") }, visualTransformation = PasswordVisualTransformation(), singleLine = true, modifier = Modifier.fillMaxWidth())
+                                OutlinedTextField(token, { token = it }, label = { Text("Ключ доступа") }, visualTransformation = PasswordVisualTransformation(), singleLine = true, modifier = Modifier.fillMaxWidth().tvKeyboard())
                             }
                             item {
                                 Surface(shape = RoundedCornerShape(28.dp), color = MaterialTheme.colorScheme.surfaceContainer) {
@@ -301,7 +301,7 @@ private fun App(prefs: SharedPreferences, shared: String, foreground: Boolean) {
                                     singleLine = true,
                                     keyboardOptions = KeyboardOptions(imeAction = if (directLink) ImeAction.Go else ImeAction.Search),
                                     keyboardActions = KeyboardActions(onSearch = { submitYouTube() }, onGo = { submitYouTube() }),
-                                    modifier = Modifier.fillMaxWidth()
+                                    modifier = Modifier.fillMaxWidth().tvKeyboard()
                                 )
                             }
                             item {
@@ -323,7 +323,7 @@ private fun App(prefs: SharedPreferences, shared: String, foreground: Boolean) {
                         else -> {
                             if (movie == null) {
                                 item {
-                                    OutlinedTextField(query, { query = it }, label = { Text("Название или ссылка на Резку") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                                    OutlinedTextField(query, { query = it }, label = { Text("Название или ссылка на Резку") }, singleLine = true, modifier = Modifier.fillMaxWidth().tvKeyboard())
                                 }
                                 item {
                                     BigButton("Найти видео", query.isNotBlank() && !busy && token.isNotBlank()) {

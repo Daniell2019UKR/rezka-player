@@ -38,6 +38,10 @@ adb shell input keyevent KEYCODE_DPAD_RIGHT
 read_screen
 assert_focus "Название или ссылка YouTube"
 adb exec-out screencap -p > rezka-tv-search.png
+adb shell input keyevent KEYCODE_DPAD_CENTER
+adb shell input text Big%20Buck%20Bunny
+read_screen
+grep -q 'Big Buck Bunny' rezka-tv.xml
 
 adb shell am force-stop "$app"
 printf '%s\n' '<map><string name="server">https://127.0.0.1:1</string><string name="token">00000000000000000000000000000000</string></map>' |

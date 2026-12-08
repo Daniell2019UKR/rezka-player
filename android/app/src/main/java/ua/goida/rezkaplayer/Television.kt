@@ -1,5 +1,6 @@
 package ua.goida.rezkaplayer
 
+import android.view.KeyEvent
 import androidx.compose.foundation.border
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.*
@@ -17,6 +18,8 @@ import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.unit.dp
 
 internal val LocalTelevision = staticCompositionLocalOf { false }
@@ -27,6 +30,17 @@ internal fun Modifier.tvFocus(shape: Shape): Modifier = composed {
     var focused by remember { mutableStateOf(false) }
     val outline = if (focused) MaterialTheme.colorScheme.primary else Color.Transparent
     onFocusChanged { focused = it.isFocused }.border(3.dp, outline, shape)
+}
+
+internal fun Modifier.tvKeyboard(): Modifier = composed {
+    if (!LocalTelevision.current) return@composed this
+    val keyboard = LocalSoftwareKeyboardController.current
+    onPreviewKeyEvent { key ->
+        val event = key.nativeKeyEvent
+        if (event.keyCode != KeyEvent.KEYCODE_DPAD_CENTER) return@onPreviewKeyEvent false
+        if (event.action == KeyEvent.ACTION_UP) keyboard?.show()
+        true
+    }
 }
 
 @Composable
