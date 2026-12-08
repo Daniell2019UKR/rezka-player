@@ -108,6 +108,7 @@ struct YouTubeSelection {
 struct JobStatus {
     id: String,
     phase: Phase,
+    duration_ms: Option<u64>,
 }
 
 type ApiResult<T> = std::result::Result<Json<T>, (StatusCode, Json<Value>)>;
@@ -238,7 +239,7 @@ async fn search(State(app): State<Arc<App>>, Query(query): Query<Search>) -> Api
     let mut matches = Vec::new();
     for movie in movies {
         let url = app.rezka.title_url(&movie).to_string();
-        matches.push(json!({"title": movie.title, "details": movie.details, "url": url}));
+        matches.push(json!({"title": movie.title, "details": movie.details, "url": url, "poster": movie.poster.as_ref().map(reqwest::Url::as_str)}));
         catalog.entry(url).or_insert(CatalogTitle {
             found: movie,
             checked: None,
@@ -408,6 +409,7 @@ async fn queue(app: Arc<App>, id: String, source: Source) -> ApiResult<JobStatus
             return Ok(Json(JobStatus {
                 id,
                 phase: job.phase,
+                duration_ms: None,
             }));
         }
         fs::remove_dir_all(app.root.join(&id)).await.ok();
@@ -480,6 +482,7 @@ async fn queue(app: Arc<App>, id: String, source: Source) -> ApiResult<JobStatus
     Ok(Json(JobStatus {
         id,
         phase: Phase::Queued,
+        duration_ms: None,
     }))
 }
 
@@ -519,6 +522,29 @@ async fn playlist_ready(path: &Path) -> bool {
                     .is_some_and(|seconds| seconds > 0)
             })
         })
+}
+
+fn ffmpeg_duration_ms(log: &str) -> Option<u64> {
+    let time = log
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("Duration: "))?
+        .split(',')
+        .next()?;
+    let mut parts = time.split(':');
+    let hours = parts.next()?.parse::<u64>().ok()?;
+    let minutes = parts.next()?.parse::<u64>().ok()?;
+    let seconds = parts.next()?.parse::<f64>().ok()?;
+    let total = (hours as f64 * 3600.0 + minutes as f64 * 60.0 + seconds) * 1000.0;
+    (total.is_finite() && total > 0.0).then_some(total.round() as u64)
+}
+
+fn store_duration(log: &tempfile::NamedTempFile, path: &Path) -> Result<()> {
+    let mut prefix = Vec::new();
+    log.reopen()?.take(32768).read_to_end(&mut prefix)?;
+    if let Some(duration) = ffmpeg_duration_ms(&String::from_utf8_lossy(&prefix)) {
+        std::fs::write(path.join(".duration-ms"), duration.to_string())?;
+    }
+    Ok(())
 }
 
 fn youtube_media_url(value: &Value) -> Result<reqwest::Url> {
@@ -702,11 +728,14 @@ async fn ingest(app: &App, id: &str, source: &Source) -> Result<()> {
     let path = app.root.join(id);
     fs::create_dir(&path).await?;
     for mut command in commands {
-        let mut diagnostics = tempfile::tempfile()?;
+        let diagnostics = tempfile::NamedTempFile::new()?;
         command
             .current_dir(&path)
-            .stderr(diagnostics.try_clone()?)
+            .stderr(diagnostics.reopen()?)
             .args([
+                "-loglevel",
+                "info",
+                "-nostats",
                 "-c",
                 "copy",
                 "-f",
@@ -730,6 +759,9 @@ async fn ingest(app: &App, id: &str, source: &Source) -> Result<()> {
         loop {
             if let Some(status) = child.try_wait()? {
                 if status.success() && playlist_ready(&path).await {
+                    if !published {
+                        store_duration(&diagnostics, &path)?;
+                    }
                     ensure!(
                         cache_size(&path).await? <= app.item_limit,
                         "media exceeds cache item limit"
@@ -737,9 +769,12 @@ async fn ingest(app: &App, id: &str, source: &Source) -> Result<()> {
                     fs::write(path.join(".complete-v1"), b"").await?;
                     return Ok(());
                 }
-                diagnostics.rewind()?;
-                let mut detail = String::new();
-                diagnostics.take(4096).read_to_string(&mut detail).ok();
+                let mut detail = Vec::new();
+                let mut reader = diagnostics.reopen()?;
+                let tail_bytes = reader.metadata()?.len().min(4096) as i64;
+                reader.seek(std::io::SeekFrom::End(-tail_bytes))?;
+                reader.take(4096).read_to_end(&mut detail)?;
+                let detail = String::from_utf8_lossy(&detail);
                 let safe = regex::Regex::new(r#"https?://[^\s\]<>"]+"#).expect("URL redaction");
                 eprintln!(
                     "media preparation exited {status}: {}",
@@ -748,6 +783,9 @@ async fn ingest(app: &App, id: &str, source: &Source) -> Result<()> {
                 break;
             }
             if playlist_ready(&path).await {
+                if !published {
+                    store_duration(&diagnostics, &path)?;
+                }
                 ensure!(
                     cache_size(&path).await? <= app.item_limit,
                     "media exceeds cache item limit"
@@ -780,9 +818,16 @@ async fn status(
         .get_mut(&id)
         .ok_or_else(|| error(StatusCode::NOT_FOUND, "Загрузка не найдена"))?;
     job.used = Instant::now();
+    let phase = job.phase;
+    drop(jobs);
+    let duration_ms = fs::read_to_string(app.root.join(&id).join(".duration-ms"))
+        .await
+        .ok()
+        .and_then(|value| value.parse().ok());
     Ok(Json(JobStatus {
         id,
-        phase: job.phase,
+        phase,
+        duration_ms,
     }))
 }
 
@@ -838,6 +883,12 @@ async fn media_file(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_full_duration_from_demuxer() {
+        assert_eq!(ffmpeg_duration_ms("  Duration: 01:30:05.25, start: 0.000"), Some(5_405_250));
+        assert_eq!(ffmpeg_duration_ms("  Duration: N/A, start: 0.000"), None);
+    }
 
     #[test]
     fn youtube_search_returns_only_playable_result_fields() {

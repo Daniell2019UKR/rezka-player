@@ -25,6 +25,7 @@ const MOVIE_TIMEOUT: Duration = Duration::from_secs(45 * 60);
 #[derive(Clone)]
 pub struct Movie {
     pub title: String,
+    pub poster: Option<Url>,
     pub details: String,
     pub series: bool,
     path: String,
@@ -318,6 +319,7 @@ impl Rezka {
             .replace('-', " ");
         Ok(Movie {
             title,
+            poster: None,
             details: self.0[route].base.host_str().unwrap_or_default().into(),
             series: false,
             path: path.into(),
@@ -371,6 +373,9 @@ impl Rezka {
         let mut movies: Vec<Movie> = Vec::new();
         for movie in found {
             if let Some(first) = movies.iter_mut().find(|first| same_title(first, &movie)) {
+                if first.poster.is_none() {
+                    first.poster.clone_from(&movie.poster);
+                }
                 if self.0[first.route].base != self.0[movie.route].base
                     && !first
                         .other_paths
@@ -684,6 +689,7 @@ fn parse_search(html: &str, base: &Url, route: usize) -> Result<Vec<Movie>> {
     );
     let link = selector(".b-content__inline_item-link a, .postItem-title .postTitle a");
     let info = selector(".b-content__inline_item-link div, .postItem-title .misc");
+    let poster = selector(".b-content__inline_item-cover img, .postItem-cover img, .postItem img");
     let mut movies = Vec::new();
     for item in items {
         let Some(anchor) = item.select(&link).next() else {
@@ -700,8 +706,16 @@ fn parse_search(html: &str, base: &Url, route: usize) -> Result<Vec<Movie>> {
             continue;
         }
         let details = item.select(&info).next().map(label).unwrap_or_default();
+        let poster = item.select(&poster).find_map(|image| {
+            ["data-src", "data-original", "src"].into_iter().find_map(|attribute| {
+                let url = base.join(image.attr(attribute)?).ok()?;
+                (url.scheme() == "https" && url.username().is_empty() && url.password().is_none())
+                    .then_some(url)
+            })
+        });
         movies.push(Movie {
             title: label(anchor),
+            poster,
             details,
             series: path.starts_with("/series/")
                 || item.select(&selector(".cat.series")).next().is_some(),
@@ -1508,7 +1522,9 @@ mod tests {
 
     #[test]
     fn catalog_uses_year_and_rebases_mirror_links() {
-        let html = r#"<div class="b-content__inline_item"><div class="b-content__inline_item-link">
+        let html = r#"<div class="b-content__inline_item">
+        <div class="b-content__inline_item-cover"><img data-src="//covers.test/matrix.jpg" src="/placeholder.jpg"></div>
+        <div class="b-content__inline_item-link">
         <a href="https://mirror.invalid/films/action/5-matrix.html">Матрица</a>
         <div>1999, США, Фантастика</div></div></div>
         <div class="b-content__inline_item"><div class="b-content__inline_item-link">
@@ -1520,6 +1536,8 @@ mod tests {
         assert_eq!(movies[0].path, "/films/action/5-matrix.html");
         assert_eq!(movies[0].details, "1999, США, Фантастика");
         assert_eq!(movies[0].route, 1);
+        assert_eq!(movies[0].poster.as_ref().unwrap().as_str(), "https://covers.test/matrix.jpg");
+        assert!(movies[1].poster.is_none());
     }
 
     #[test]

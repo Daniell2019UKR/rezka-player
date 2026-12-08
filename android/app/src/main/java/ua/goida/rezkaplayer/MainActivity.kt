@@ -6,6 +6,8 @@ import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.os.Bundle
 import android.os.SystemClock
+import android.view.KeyEvent
+import android.view.View
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -291,6 +293,7 @@ private fun App(prefs: SharedPreferences, shared: String, foreground: Boolean) {
                                     changePage("rezka")
                                 }
                             }
+                            item { UpdatesSettings() }
                         }
                         "youtube" -> {
                             val directLink = youtubeId(youtube) != null || "://" in youtube
@@ -338,7 +341,7 @@ private fun App(prefs: SharedPreferences, shared: String, foreground: Boolean) {
                                     TextButton({ changePage("settings") }) { Text("Подключить сервер") }
                                 }
                                 items(movies) { found ->
-                                    ChoiceRow(found.title, found.details) {
+                                    ChoiceRow(found.title, found.details, found.poster) {
                                         movie = found
                                         dubs = emptyList()
                                         selection = null
@@ -407,7 +410,7 @@ private fun App(prefs: SharedPreferences, shared: String, foreground: Boolean) {
 private fun choiceIsOpen(dub: Dub?, selection: Selection?) = dub != null || selection != null
 
 @Composable
-private fun BigButton(label: String, enabled: Boolean, action: () -> Unit) {
+internal fun BigButton(label: String, enabled: Boolean, action: () -> Unit) {
     val television = LocalTelevision.current
     Button(
         action,
@@ -420,7 +423,7 @@ private fun BigButton(label: String, enabled: Boolean, action: () -> Unit) {
 }
 
 @Composable
-private fun ChoiceRow(title: String, details: String, action: () -> Unit) {
+private fun ChoiceRow(title: String, details: String, poster: String? = null, action: () -> Unit) {
     val television = LocalTelevision.current
     val shape = RoundedCornerShape(22.dp)
     Surface(
@@ -429,7 +432,12 @@ private fun ChoiceRow(title: String, details: String, action: () -> Unit) {
         color = MaterialTheme.colorScheme.surfaceContainer,
         shape = shape
     ) {
-        Row(Modifier.fillMaxWidth().heightIn(min = if (television) 60.dp else 54.dp).padding(15.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = if (television) 60.dp else 54.dp).padding(15.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (poster != null) MoviePoster(poster)
             Column(Modifier.weight(1f)) {
                 Text(title, style = MaterialTheme.typography.titleMedium)
                 if (details.isNotBlank()) Text(details, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -471,10 +479,35 @@ private fun WatchScreen(
     }
     val player = playback.player
     val tvPlayerFocus = remember { FocusRequester() }
-    val playerView = remember(context, player) {
-        PlayerView(context).apply {
+    var controlsVisible by remember(player) { mutableStateOf(false) }
+    val playerView = remember(context, player, television) {
+        object : PlayerView(context) {
+            private var openingKey: Int? = null
+
+            override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+                if (television && event.keyCode in playbackConfirmKeys) {
+                    if (event.action == KeyEvent.ACTION_UP && openingKey == event.keyCode) {
+                        openingKey = null
+                        return true
+                    }
+                    if (event.action == KeyEvent.ACTION_DOWN) {
+                        if (event.repeatCount > 0 && openingKey == event.keyCode) return true
+                        if (event.repeatCount == 0 && !isControllerFullyVisible) {
+                            openingKey = event.keyCode
+                            showController()
+                            findViewById<View>(androidx.media3.ui.R.id.exo_play_pause)?.requestFocus()
+                            return true
+                        }
+                    }
+                }
+                return super.dispatchKeyEvent(event)
+            }
+        }.apply {
             this.player = player
             setEnableComposeSurfaceSyncWorkaround(true)
+            setControllerVisibilityListener(PlayerView.ControllerVisibilityListener { controlsVisible = it == View.VISIBLE })
+            controlsVisible = isControllerFullyVisible
+            findViewById<View>(androidx.media3.ui.R.id.exo_duration)?.visibility = View.GONE
             if (!television) setFullscreenButtonClickListener { setFullscreen(it) }
         }
     }
@@ -493,6 +526,14 @@ private fun WatchScreen(
     var resumeOnStart by remember(target) { mutableStateOf(false) }
     var networkFailure by remember(target) { mutableStateOf(false) }
     val queued = remember(target) { mutableMapOf<Int, Selection>() }
+    val durations = remember(player) { mutableMapOf<Int, Long>() }
+    var durationMs by remember(player) { mutableLongStateOf(0L) }
+
+    fun updateDuration() {
+        durationMs = durations[player.currentMediaItemIndex]
+            ?: player.duration.takeIf { !player.isCurrentMediaItemLive && !player.isCurrentMediaItemDynamic && it > 0 }
+            ?: 0L
+    }
 
     DisposableEffect(activity, fullscreen, television) {
         if (!fullscreen || activity == null) return@DisposableEffect onDispose {}
@@ -516,6 +557,10 @@ private fun WatchScreen(
         val listener = object : Player.Listener {
             override fun onMediaItemTransition(mediaItem: androidx.media3.common.MediaItem?, reason: Int) {
                 queued[player.currentMediaItemIndex]?.let { current = it }
+                updateDuration()
+            }
+            override fun onTimelineChanged(timeline: androidx.media3.common.Timeline, reason: Int) {
+                updateDuration()
             }
             override fun onPlayerError(failure: PlaybackException) {
                 networkFailure = failure.errorCode in 2001..2004
@@ -543,13 +588,14 @@ private fun WatchScreen(
             return@LaunchedEffect
         }
         try {
-            val url = when (target) {
+            val media = when (target) {
                 is WatchTarget.Rezka -> api.prepare(target.selection) { status = it }
                 is WatchTarget.YouTube -> api.prepareYouTube(target.id) { status = it }
             }
             status = "Наполняем буфер"
             if (first != null) queued[0] = first
-            player.setMediaSource(playback.source(url), 0L)
+            media.durationMs?.let { durations[0] = it }
+            player.setMediaSource(playback.source(media.url), 0L)
             player.prepare()
             ready = true
         } catch (cancelled: CancellationException) {
@@ -566,9 +612,10 @@ private fun WatchScreen(
         if (queued[index] == next) return@LaunchedEffect
         nextStatus = "Готовим следующую серию"
         try {
-            val url = api.prepare(next) { progress -> nextStatus = "Следующая серия · $progress" }
+            val media = api.prepare(next) { progress -> nextStatus = "Следующая серия · $progress" }
             queued[index] = next
-            player.addMediaSource(playback.source(url))
+            media.durationMs?.let { durations[index] = it }
+            player.addMediaSource(playback.source(media.url))
             nextStatus = "Следующая серия в очереди"
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -648,6 +695,16 @@ private fun WatchScreen(
                     } else Modifier
                 )
             )
+            if (controlsVisible && durationMs > 0) {
+                Surface(
+                    Modifier.align(Alignment.TopEnd).padding(if (television) 24.dp else 12.dp),
+                    color = Color.Black.copy(alpha = 0.75f),
+                    contentColor = Color.White,
+                    shape = MaterialTheme.shapes.small
+                ) {
+                    Text("Всего ${formatDuration(durationMs)}", Modifier.padding(horizontal = 10.dp, vertical = 6.dp))
+                }
+            }
             if (fullscreen && error.isEmpty() && status.isNotBlank()) {
                 Surface(
                     modifier = Modifier.align(Alignment.TopCenter).padding(20.dp),
@@ -687,4 +744,13 @@ private fun WatchScreen(
             }
         }
     }
+}
+
+private val playbackConfirmKeys = setOf(KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER)
+
+private fun formatDuration(milliseconds: Long): String {
+    val seconds = milliseconds / 1000
+    val minutes = (seconds / 60 % 60).toString().padStart(2, '0')
+    val remainder = (seconds % 60).toString().padStart(2, '0')
+    return if (seconds >= 3600) "${seconds / 3600}:$minutes:$remainder" else "${seconds / 60}:$remainder"
 }

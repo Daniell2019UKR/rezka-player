@@ -12,7 +12,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
 
-data class Movie(val title: String, val details: String, val url: String)
+data class Movie(val title: String, val details: String, val url: String, val poster: String? = null)
+data class PreparedMedia(val url: String, val durationMs: Long?)
 data class YouTubeVideo(val id: String, val title: String, val details: String)
 data class Episode(val season: Int, val number: Int) {
     override fun toString() = "Сезон $season · Серия $number"
@@ -67,7 +68,10 @@ class PlayerApi(val server: String, val token: String) {
 
     suspend fun search(query: String): List<Movie> =
         (fetch("/api/search?q=" + encode(query)) as JSONArray).objects().map {
-            Movie(it.getString("title"), it.getString("details"), it.getString("url"))
+            Movie(
+                it.getString("title"), it.getString("details"), it.getString("url"),
+                it.optString("poster", "").takeIf { url -> !it.isNull("poster") && url.isNotBlank() }
+            )
         }
 
     suspend fun searchYouTube(query: String): List<YouTubeVideo> =
@@ -96,13 +100,13 @@ class PlayerApi(val server: String, val token: String) {
         return (0 until values.length()).map(values::getString)
     }
 
-    suspend fun prepare(selection: Selection, onProgress: (String) -> Unit = {}): String =
+    suspend fun prepare(selection: Selection, onProgress: (String) -> Unit = {}): PreparedMedia =
         prepare("/api/jobs", selection.json(), onProgress)
 
-    suspend fun prepareYouTube(id: String, onProgress: (String) -> Unit): String =
+    suspend fun prepareYouTube(id: String, onProgress: (String) -> Unit): PreparedMedia =
         prepare("/api/youtube/jobs", JSONObject().put("video_id", id), onProgress)
 
-    private suspend fun prepare(path: String, body: JSONObject, onProgress: (String) -> Unit): String {
+    private suspend fun prepare(path: String, body: JSONObject, onProgress: (String) -> Unit): PreparedMedia {
         suspend fun load(path: String, data: JSONObject? = null): JSONObject {
             var retryDelay = 750L
             while (true) {
@@ -119,16 +123,21 @@ class PlayerApi(val server: String, val token: String) {
         }
         var job = load(path, body)
         val id = job.getString("id")
+        val statusPath = "/api/jobs/$id"
+        if (job.getString("phase") in listOf("streaming", "complete")) job = load(statusPath)
         while (true) {
             val phase = job.getString("phase")
             when (phase) {
-                "streaming", "complete" -> return server.trimEnd('/') + "/media/$id/index.m3u8"
+                "streaming", "complete" -> return PreparedMedia(
+                    server.trimEnd('/') + "/media/$id/index.m3u8",
+                    job.optLong("duration_ms").takeIf { it > 0 }
+                )
                 "failed" -> error("Сервер не смог подготовить видео")
                 "queued" -> onProgress("В очереди на сервере")
                 else -> onProgress("Сервер получает видео")
             }
             delay(if (phase == "preparing") 600 else 1200)
-            job = load("/api/jobs/$id")
+            job = load(statusPath)
         }
     }
 }
