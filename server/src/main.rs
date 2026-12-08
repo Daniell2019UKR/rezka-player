@@ -49,6 +49,7 @@ struct App {
     jobs: Mutex<BTreeMap<String, Job>>,
     rezka_ingest: Semaphore,
     youtube_ingest: Semaphore,
+    youtube_search: Semaphore,
     catalog: Mutex<BTreeMap<String, CatalogTitle>>,
     playback: Mutex<Option<(Selection, rezka::Playback, Instant)>>,
 }
@@ -175,6 +176,7 @@ async fn main() -> Result<()> {
         jobs: Mutex::new(jobs),
         rezka_ingest: Semaphore::new(1),
         youtube_ingest: Semaphore::new(1),
+        youtube_search: Semaphore::new(2),
         catalog: Mutex::default(),
         playback: Mutex::default(),
     });
@@ -184,6 +186,7 @@ async fn main() -> Result<()> {
         .route("/api/qualities", post(qualities))
         .route("/api/jobs", post(prepare))
         .route("/api/youtube/jobs", post(prepare_youtube))
+        .route("/api/youtube/search", get(search_youtube))
         .route("/api/jobs/{id}", get(status))
         .route("/media/{id}/{file}", get(media_file))
         .route_layer(middleware::from_fn_with_state(app.clone(), authorize));
@@ -533,33 +536,106 @@ fn youtube_media_url(value: &Value) -> Result<reqwest::Url> {
     Ok(url)
 }
 
-async fn youtube_input(id: &str) -> Result<tokio::process::Command> {
+async fn youtube_metadata(args: &[&str], limit: Duration) -> Result<Value> {
     let output = timeout(
-        Duration::from_secs(45),
+        limit,
         tokio::process::Command::new("python3")
             .kill_on_drop(true)
             .args([
                 "/opt/youtube-dl",
                 "--ignore-config",
-                "--no-playlist",
                 "--no-warnings",
                 "--no-cache-dir",
                 "--socket-timeout",
                 "8",
                 "--dump-single-json",
-                "-f",
-                "bestvideo[vcodec^=avc1][ext=mp4]+bestaudio[ext=m4a]/best[vcodec^=avc1][ext=mp4]",
-                "--",
-                &format!("https://www.youtube.com/watch?v={id}"),
             ])
+            .args(args)
             .output(),
     )
     .await??;
     ensure!(
         output.status.success(),
-        "youtube-dl could not resolve the video"
+        "youtube-dl could not resolve the request"
     );
-    let metadata: Value = serde_json::from_slice(&output.stdout)?;
+    Ok(serde_json::from_slice(&output.stdout)?)
+}
+
+#[derive(Serialize)]
+struct YouTubeResult<'a> {
+    id: &'a str,
+    title: &'a str,
+    channel: Option<&'a str>,
+    duration: Option<u64>,
+}
+
+fn youtube_results(metadata: &Value) -> Vec<YouTubeResult<'_>> {
+    metadata["entries"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|item| {
+            let id = item["id"].as_str().filter(|id| valid_youtube_id(id))?;
+            let title = item["title"]
+                .as_str()
+                .filter(|title| !title.trim().is_empty())?;
+            if item["is_live"].as_bool() == Some(true) {
+                return None;
+            }
+            Some(YouTubeResult {
+                id,
+                title,
+                channel: item["channel"]
+                    .as_str()
+                    .or_else(|| item["uploader"].as_str()),
+                duration: item["duration"]
+                    .as_f64()
+                    .filter(|value| *value > 0.0)
+                    .map(|value| value as u64),
+            })
+        })
+        .take(12)
+        .collect()
+}
+
+async fn search_youtube(
+    State(app): State<Arc<App>>,
+    Query(query): Query<Search>,
+) -> ApiResult<Value> {
+    let query = query.q.trim();
+    if query.is_empty() || query.len() > 300 {
+        return Err(error(
+            StatusCode::BAD_REQUEST,
+            "Введите название видео YouTube",
+        ));
+    }
+    let _permit = app.youtube_search.try_acquire().map_err(|_| {
+        error(
+            StatusCode::TOO_MANY_REQUESTS,
+            "Поиск занят, попробуйте чуть позже",
+        )
+    })?;
+    let metadata = youtube_metadata(
+        &["--flat-playlist", "--", &format!("ytsearch12:{query}")],
+        Duration::from_secs(20),
+    )
+    .await
+    .map_err(|_| error(StatusCode::BAD_GATEWAY, "Поиск YouTube временно недоступен"))?;
+    Ok(Json(json!(youtube_results(&metadata))))
+}
+
+async fn youtube_input(id: &str) -> Result<tokio::process::Command> {
+    let metadata = youtube_metadata(
+        &[
+            "--no-playlist",
+            "-f",
+            "bestvideo[vcodec^=avc1][ext=mp4]+bestaudio[ext=m4a]/best[vcodec^=avc1][ext=mp4]",
+            "--",
+            &format!("https://www.youtube.com/watch?v={id}"),
+        ],
+        Duration::from_secs(45),
+    )
+    .await?;
     ensure!(
         metadata["id"].as_str() == Some(id)
             && metadata["duration"]
@@ -762,6 +838,21 @@ async fn media_file(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn youtube_search_returns_only_playable_result_fields() {
+        let data = json!({"entries": [
+            {"id":"aqz-KE-bpKQ","title":"Big Buck Bunny","uploader":"Blender","duration":634.8,"url":"internal"},
+            {"id":"YE7VzlLtp-4","title":"Live", "is_live":true},
+            {"id":"https://example.org","title":"Invalid"}
+        ]});
+        assert_eq!(
+            json!(youtube_results(&data)),
+            json!([
+                {"id":"aqz-KE-bpKQ","title":"Big Buck Bunny","channel":"Blender","duration":634}
+            ])
+        );
+    }
 
     #[test]
     fn youtube_accepts_only_a_video_id_and_https_cdn_streams() {

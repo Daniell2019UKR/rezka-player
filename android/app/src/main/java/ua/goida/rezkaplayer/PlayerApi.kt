@@ -13,6 +13,7 @@ import org.json.JSONObject
 import org.json.JSONTokener
 
 data class Movie(val title: String, val details: String, val url: String)
+data class YouTubeVideo(val id: String, val title: String, val details: String)
 data class Episode(val season: Int, val number: Int) {
     override fun toString() = "Сезон $season · Серия $number"
 }
@@ -67,6 +68,17 @@ class PlayerApi(val server: String, val token: String) {
     suspend fun search(query: String): List<Movie> =
         (fetch("/api/search?q=" + encode(query)) as JSONArray).objects().map {
             Movie(it.getString("title"), it.getString("details"), it.getString("url"))
+        }
+
+    suspend fun searchYouTube(query: String): List<YouTubeVideo> =
+        (fetch("/api/youtube/search?q=" + encode(query)) as JSONArray).objects().map { result ->
+            val channel = result.optString("channel", "").takeIf { it.isNotBlank() }
+            val duration = result.optLong("duration", 0).takeIf { it > 0 }?.let {
+                val minutes = (it / 60 % 60).toString().padStart(2, '0')
+                val seconds = (it % 60).toString().padStart(2, '0')
+                if (it >= 3600) "${it / 3600}:$minutes:$seconds" else "${it / 60}:$seconds"
+            }
+            YouTubeVideo(result.getString("id"), result.getString("title"), listOfNotNull(channel, duration).joinToString(" · "))
         }
 
     suspend fun dubs(movie: Movie): List<Dub> =

@@ -17,6 +17,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -26,6 +28,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
@@ -42,7 +45,7 @@ import kotlinx.coroutines.launch
 
 private sealed interface WatchTarget {
     data class Rezka(val selection: Selection) : WatchTarget
-    data class YouTube(val id: String) : WatchTarget
+    data class YouTube(val id: String, val title: String = "YouTube") : WatchTarget
 }
 
 class MainActivity : ComponentActivity() {
@@ -100,6 +103,7 @@ private fun App(prefs: SharedPreferences, shared: String, foreground: Boolean) {
     var page by rememberSaveable { mutableStateOf(if (token.isEmpty()) "settings" else "rezka") }
     var query by rememberSaveable { mutableStateOf("") }
     var youtube by rememberSaveable { mutableStateOf("") }
+    var youtubeResults by remember { mutableStateOf<List<YouTubeVideo>>(emptyList()) }
     var movies by remember { mutableStateOf<List<Movie>>(emptyList()) }
     var movie by remember { mutableStateOf<Movie?>(null) }
     var dubs by remember { mutableStateOf<List<Dub>>(emptyList()) }
@@ -148,6 +152,27 @@ private fun App(prefs: SharedPreferences, shared: String, foreground: Boolean) {
         }
     }
 
+    fun submitYouTube() {
+        val input = youtube.trim()
+        if (input.isEmpty() || token.isBlank() || busy) return
+        val id = youtubeId(input)
+        if (id != null) {
+            notice = ""
+            watch = WatchTarget.YouTube(id)
+        } else if ("://" in input) {
+            notice = "Проверьте ссылку на видео YouTube"
+        } else {
+            youtubeResults = emptyList()
+            run {
+                val matches = api.searchYouTube(input)
+                if (youtube.trim() == input) {
+                    youtubeResults = matches
+                    if (matches.isEmpty()) notice = "По этому запросу ничего не найдено"
+                }
+            }
+        }
+    }
+
     LaunchedEffect(shared) {
         if (shared.isBlank()) return@LaunchedEffect
         val link = Regex("https?://[^\\s]+").find(shared)?.value ?: shared
@@ -155,6 +180,7 @@ private fun App(prefs: SharedPreferences, shared: String, foreground: Boolean) {
         if (id != null) {
             changePage("youtube")
             youtube = link
+            youtubeResults = emptyList()
             if (token.isNotBlank()) watch = WatchTarget.YouTube(id)
         } else {
             changePage(if (token.isBlank()) "settings" else "rezka")
@@ -246,21 +272,32 @@ private fun App(prefs: SharedPreferences, shared: String, foreground: Boolean) {
                         }
                     }
                     "youtube" -> {
+                        val directLink = youtubeId(youtube) != null || "://" in youtube
                         item {
-                            OutlinedTextField(youtube, { youtube = it }, label = { Text("Ссылка на видео YouTube") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                            OutlinedTextField(
+                                youtube,
+                                { youtube = it; youtubeResults = emptyList(); notice = "" },
+                                label = { Text("Название или ссылка YouTube") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(imeAction = if (directLink) ImeAction.Go else ImeAction.Search),
+                                keyboardActions = KeyboardActions(onSearch = { submitYouTube() }, onGo = { submitYouTube() }),
+                                modifier = Modifier.fillMaxWidth()
+                            )
                         }
                         item {
-                            BigButton("Смотреть через сервер", youtube.isNotBlank() && token.isNotBlank()) {
-                                val id = youtubeId(youtube)
-                                if (id == null) {
-                                    notice = "Проверьте ссылку на видео YouTube"
-                                } else {
-                                    watch = WatchTarget.YouTube(id)
-                                }
-                            }
+                            BigButton(
+                                if (directLink) "Смотреть через сервер" else "Найти видео",
+                                youtube.isNotBlank() && token.isNotBlank() && !busy,
+                                ::submitYouTube
+                            )
                         }
                         if (token.isBlank()) item {
                             TextButton({ changePage("settings") }) { Text("Подключить сервер") }
+                        }
+                        items(youtubeResults) { video ->
+                            ChoiceRow(video.title, video.details) {
+                                watch = WatchTarget.YouTube(video.id, video.title)
+                            }
                         }
                     }
                     else -> {
@@ -389,7 +426,10 @@ private fun WatchScreen(
     val context = LocalContext.current
     val activity = context as? ComponentActivity
     val first = (target as? WatchTarget.Rezka)?.selection
-    val title = first?.movie?.title ?: "YouTube"
+    val title = when (target) {
+        is WatchTarget.Rezka -> target.selection.movie.title
+        is WatchTarget.YouTube -> target.title
+    }
     val playback = remember(target, api, settings) {
         Playback(context, api, settings, Playback.cache(context))
     }
