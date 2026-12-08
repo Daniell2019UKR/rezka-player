@@ -25,6 +25,34 @@ jobs:
         with:
           name: rezka-player-android
           path: android/app/build/outputs/apk/debug/app-debug.apk
+      - name: Verify the first launch
+        run: |
+          sdk="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          sdkmanager="$(find "$sdk/cmdline-tools" -type f -name sdkmanager -print -quit)"
+          avdmanager="$(find "$sdk/cmdline-tools" -type f -name avdmanager -print -quit)"
+          image="system-images;android-35;google_apis;x86_64"
+          "$sdkmanager" "emulator" "$image"
+          sudo chmod a+rw /dev/kvm
+          printf 'no\n' | "$avdmanager" create avd -n rezka-check -k "$image"
+          "$sdk/emulator/emulator" -avd rezka-check -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect > /tmp/rezka-emulator.log 2>&1 &
+          adb="$sdk/platform-tools/adb"
+          timeout 100 "$adb" wait-for-device
+          for attempt in $(seq 1 60); do
+            if [ "$("$adb" shell getprop sys.boot_completed | tr -d '\r')" = 1 ]; then break; fi
+            sleep 2
+          done
+          "$adb" shell wm size 420x920
+          "$adb" shell wm density 160
+          "$adb" shell input keyevent 82
+          "$adb" install android/app/build/outputs/apk/debug/app-debug.apk
+          "$adb" shell am start -W -n ua.goida.rezkaplayer/.MainActivity
+          "$adb" shell uiautomator dump /sdcard/rezka-ui.xml
+          "$adb" shell cat /sdcard/rezka-ui.xml | grep -q 'Буфер в дороге'
+          "$adb" exec-out screencap -p > rezka-settings.png
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rezka-player-ui
+          path: rezka-settings.png
   server:
     runs-on: ubuntu-latest
     steps:

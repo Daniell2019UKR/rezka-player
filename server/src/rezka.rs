@@ -33,6 +33,12 @@ pub struct Movie {
     track_sources: BTreeMap<String, Vec<TrackSource>>,
 }
 
+impl Movie {
+    pub fn has_other_mirrors(&self) -> bool {
+        !self.other_paths.is_empty()
+    }
+}
+
 #[derive(Clone)]
 pub struct Dubbing {
     pub id: u64,
@@ -113,36 +119,58 @@ pub struct Transfer<'a> {
 
 impl Rezka {
     pub fn title_url(&self, movie: &Movie) -> Url {
-        self.0[movie.route].base.join(&movie.path).expect("catalog path")
+        self.0[movie.route]
+            .base
+            .join(&movie.path)
+            .expect("catalog path")
     }
 
-    pub fn stream_input(
-        &self,
-        playback: &Playback,
-        quality: &str,
-    ) -> Result<Vec<Command>> {
-        let (_, urls) = playback.streams.iter().find(|(name, _)| name == quality)
+    pub fn stream_input(&self, playback: &Playback, quality: &str) -> Result<Vec<Command>> {
+        let (_, urls) = playback
+            .streams
+            .iter()
+            .find(|(name, _)| name == quality)
             .context("requested quality unavailable")?;
         let mut inputs = Vec::new();
         for url in urls {
             if !matches!(url.scheme(), "http" | "https") {
                 continue;
             }
-            let mut command = Command::new("ffmpeg");
-            command.kill_on_drop(true)
-                .args(["-nostdin", "-loglevel", "error", "-y",
-                    "-protocol_whitelist", "http,https,tcp,tls,crypto,httpproxy",
-                    "-rw_timeout", "15000000", "-reconnect", "1",
-                    "-reconnect_on_network_error", "1", "-reconnect_streamed", "1",
-                    "-reconnect_delay_max", "8", "-user_agent", USER_AGENT,
-                    "-referer", playback.referer.as_str()]);
-            if let Some(proxy) = &self.0[playback.route].proxy {
-                if proxy.scheme() == "http" {
-                    command.arg("-http_proxy").arg(proxy.as_str());
+            for filter_aac in [true, false] {
+                let mut command = Command::new("ffmpeg");
+                command.kill_on_drop(true).args([
+                    "-nostdin",
+                    "-loglevel",
+                    "error",
+                    "-y",
+                    "-protocol_whitelist",
+                    "http,https,tcp,tls,crypto,httpproxy",
+                    "-rw_timeout",
+                    "15000000",
+                    "-reconnect",
+                    "1",
+                    "-reconnect_on_network_error",
+                    "1",
+                    "-reconnect_streamed",
+                    "1",
+                    "-reconnect_delay_max",
+                    "8",
+                    "-user_agent",
+                    USER_AGENT,
+                    "-referer",
+                    playback.referer.as_str(),
+                ]);
+                if let Some(proxy) = &self.0[playback.route].proxy {
+                    if proxy.scheme() == "http" {
+                        command.arg("-http_proxy").arg(proxy.as_str());
+                    }
                 }
+                command.arg("-i").arg(url.as_str());
+                if filter_aac {
+                    command.args(["-bsf:a", "aac_adtstoasc"]);
+                }
+                inputs.push(command);
             }
-            command.arg("-i").arg(url.as_str());
-            inputs.push(command);
         }
         Ok(inputs)
     }

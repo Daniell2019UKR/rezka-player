@@ -1,0 +1,13 @@
+services:
+  player:
+    networks:
+      - default
+      - rezka-warp
+  browser:
+    networks:
+      - default
+      - rezka-warp
+networks:
+  rezka-warp:
+    external: true
+    name: rezka-telegram-bot_default

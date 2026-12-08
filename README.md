@@ -15,6 +15,8 @@ Android-плеер на Jetpack Compose с Material 3 Expressive и сервер
 
 Каталог, эпизоды, озвучки и список разрешений получаются через код Rust-бота [rezka-telegram-bot](https://github.com/Daniell2019UKR/rezka-telegram-bot). Контейнер Chromium используется для карточек, которым нужен браузерный плеер.
 
+На сервере с уже запущенным WARP от Telegram-бота укажите `REZKA_PROXIES=http://warp:1080` и запустите `docker compose -f compose.yaml -f compose.warp.yaml up -d --build`.
+
 ## Сборка
 
 - Android SDK 37, Java 17 и Gradle 9.3.1. Выполните `gradle -p android :app:assembleDebug`.

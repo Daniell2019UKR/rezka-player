@@ -7,13 +7,19 @@ mod progress;
 #[allow(dead_code)]
 mod rezka;
 
-use std::{collections::BTreeMap, path::{Path, PathBuf}, sync::Arc, time::{Duration, Instant}};
+use std::{
+    collections::BTreeMap,
+    io::{Read, Seek},
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use anyhow::{Context, Result, bail, ensure};
 use axum::{
     Json, Router,
     body::Body,
-    extract::{Path as RoutePath, Query, State, Request},
+    extract::{Path as RoutePath, Query, Request, State},
     http::{StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
@@ -23,7 +29,11 @@ use rezka::{Episode, Rezka};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use tokio::{fs, sync::{Mutex, Semaphore}, time::{sleep, timeout}};
+use tokio::{
+    fs,
+    sync::{Mutex, Semaphore},
+    time::{sleep, timeout},
+};
 use tower::ServiceExt;
 use tower_http::services::ServeFile;
 
@@ -37,6 +47,13 @@ struct App {
     root: PathBuf,
     jobs: Mutex<BTreeMap<String, Job>>,
     ingest: Semaphore,
+    catalog: Mutex<BTreeMap<String, CatalogTitle>>,
+    playback: Mutex<Option<(Selection, rezka::Playback, Instant)>>,
+}
+
+struct CatalogTitle {
+    found: rezka::Movie,
+    checked: Option<(rezka::Movie, rezka::SeriesTracks, Instant)>,
 }
 
 #[derive(Clone, Copy, Serialize, PartialEq, Eq)]
@@ -65,7 +82,7 @@ struct Title {
     url: String,
 }
 
-#[derive(Serialize, Deserialize, Clone)]
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq)]
 struct Selection {
     url: String,
     dubbing: String,
@@ -89,7 +106,10 @@ fn error(status: StatusCode, message: &str) -> (StatusCode, Json<Value>) {
 #[tokio::main]
 async fn main() -> Result<()> {
     let token = std::env::var("PLAYER_TOKEN").context("missing PLAYER_TOKEN")?;
-    ensure!(token.len() >= 32, "PLAYER_TOKEN requires at least 32 characters");
+    ensure!(
+        token.len() >= 32,
+        "PLAYER_TOKEN requires at least 32 characters"
+    );
     let root = PathBuf::from(std::env::var("PLAYER_CACHE").unwrap_or_else(|_| "/cache".into()));
     fs::create_dir_all(&root).await?;
     let mut jobs = BTreeMap::new();
@@ -99,18 +119,30 @@ async fn main() -> Result<()> {
         if !valid_id(&id) || !entry.file_type().await?.is_dir() {
             continue;
         }
-        if fs::try_exists(entry.path().join(".complete")).await? {
-            jobs.insert(id, Job { phase: Phase::Complete, used: Instant::now(), bytes: cache_size(&entry.path()).await? });
+        if fs::try_exists(entry.path().join(".complete-v1")).await? {
+            jobs.insert(
+                id,
+                Job {
+                    phase: Phase::Complete,
+                    used: Instant::now(),
+                    bytes: cache_size(&entry.path()).await?,
+                },
+            );
         } else {
             fs::remove_dir_all(entry.path()).await?;
         }
     }
     let app = Arc::new(App {
-        rezka: Rezka::new(&std::env::var("REZKA_MIRRORS")?, &std::env::var("REZKA_PROXIES").unwrap_or_default())?,
+        rezka: Rezka::new(
+            &std::env::var("REZKA_MIRRORS")?,
+            &std::env::var("REZKA_PROXIES").unwrap_or_default(),
+        )?,
         token,
         root,
         jobs: Mutex::new(jobs),
         ingest: Semaphore::new(1),
+        catalog: Mutex::default(),
+        playback: Mutex::default(),
     });
     let protected = Router::new()
         .route("/api/search", get(search))
@@ -130,7 +162,10 @@ async fn main() -> Result<()> {
 }
 
 async fn authorize(State(app): State<Arc<App>>, request: Request, next: Next) -> Response {
-    let token = request.headers().get(header::AUTHORIZATION).and_then(|h| h.to_str().ok())
+    let token = request
+        .headers()
+        .get(header::AUTHORIZATION)
+        .and_then(|h| h.to_str().ok())
         .and_then(|h| h.strip_prefix("Bearer "));
     if token != Some(app.token.as_str()) {
         return error(StatusCode::UNAUTHORIZED, "Нужен ключ доступа").into_response();
@@ -140,88 +175,196 @@ async fn authorize(State(app): State<Arc<App>>, request: Request, next: Next) ->
 
 async fn search(State(app): State<Arc<App>>, Query(query): Query<Search>) -> ApiResult<Value> {
     if query.q.trim().is_empty() || query.q.len() > 300 {
-        return Err(error(StatusCode::BAD_REQUEST, "Введите название или ссылку"));
+        return Err(error(
+            StatusCode::BAD_REQUEST,
+            "Введите название или ссылку",
+        ));
     }
     let result = if query.q.starts_with("https://") || query.q.starts_with("http://") {
-        app.rezka.title_from_url(query.q.trim()).map(|movie| vec![movie])
+        app.rezka
+            .title_from_url(query.q.trim())
+            .map(|movie| vec![movie])
     } else {
         app.rezka.search(query.q.trim()).await
     };
-    let movies = result.map_err(|_| error(StatusCode::BAD_GATEWAY, "Каталог недоступен или ссылка не подходит"))?;
-    Ok(Json(json!(movies.iter().take(30).map(|movie| json!({
-        "title": movie.title,
-        "details": movie.details,
-        "url": app.rezka.title_url(movie).as_str(),
-    })).collect::<Vec<_>>())))
+    let movies = result.map_err(|_| {
+        error(
+            StatusCode::BAD_GATEWAY,
+            "Каталог недоступен или ссылка не подходит",
+        )
+    })?;
+    let mut catalog = app.catalog.lock().await;
+    if catalog.len() > 100 {
+        catalog.clear();
+    }
+    let mut matches = Vec::new();
+    for movie in movies {
+        let url = app.rezka.title_url(&movie).to_string();
+        matches.push(json!({"title": movie.title, "details": movie.details, "url": url}));
+        catalog.entry(url).or_insert(CatalogTitle {
+            found: movie,
+            checked: None,
+        });
+    }
+    Ok(Json(json!(matches)))
+}
+
+async fn load_tracks(app: &App, url: &str) -> Result<(rezka::Movie, rezka::SeriesTracks)> {
+    let alternatives = {
+        let catalog = app.catalog.lock().await;
+        let record = catalog.get(url);
+        if let Some((movie, tracks, at)) = record.and_then(|record| record.checked.as_ref()) {
+            if at.elapsed() < Duration::from_secs(300) {
+                return Ok((movie.clone(), tracks.clone()));
+            }
+        }
+        record
+            .filter(|record| record.found.has_other_mirrors())
+            .map(|record| record.found.clone())
+    };
+    let mut movie = app.rezka.title_from_url(url)?;
+    let tracks = match app.rezka.tracks(&mut movie).await {
+        Ok(tracks) => tracks,
+        Err(err) => {
+            let Some(found) = alternatives else {
+                return Err(err);
+            };
+            movie = found;
+            app.rezka.tracks(&mut movie).await?
+        }
+    };
+    let mut catalog = app.catalog.lock().await;
+    if catalog.len() > 100 {
+        catalog.clear();
+    }
+    catalog
+        .entry(url.to_owned())
+        .or_insert_with(|| CatalogTitle {
+            found: movie.clone(),
+            checked: None,
+        })
+        .checked = Some((movie.clone(), tracks.clone(), Instant::now()));
+    Ok((movie, tracks))
 }
 
 async fn tracks(State(app): State<Arc<App>>, Query(title): Query<Title>) -> ApiResult<Value> {
-    let mut movie = app.rezka.title_from_url(&title.url)
-        .map_err(|_| error(StatusCode::BAD_REQUEST, "Некорректная ссылка"))?;
-    let tracks = app.rezka.tracks(&mut movie).await
+    let (_, tracks) = load_tracks(&app, &title.url)
+        .await
         .map_err(|_| error(StatusCode::BAD_GATEWAY, "Не удалось получить озвучки"))?;
-    Ok(Json(json!(tracks.into_iter().map(|(dubbing, seasons)| json!({
-        "name": dubbing.name, "seasons": seasons,
-    })).collect::<Vec<_>>())))
+    Ok(Json(json!(
+        tracks
+            .into_iter()
+            .map(|(dubbing, seasons)| json!({
+                "name": dubbing.name, "seasons": seasons,
+            }))
+            .collect::<Vec<_>>()
+    )))
 }
 
 async fn resolve(app: &App, selection: &Selection) -> Result<rezka::Playback> {
-    let mut movie = app.rezka.title_from_url(&selection.url)?;
-    let tracks = app.rezka.tracks(&mut movie).await?;
-    let (dubbing, seasons) = tracks.into_iter()
+    let mut key = selection.clone();
+    key.quality.clear();
+    {
+        let cache = app.playback.lock().await;
+        if let Some((cached, playback, at)) = cache.as_ref() {
+            if *cached == key && at.elapsed() < Duration::from_secs(30) {
+                return Ok(playback.clone());
+            }
+        }
+    }
+    let (movie, tracks) = load_tracks(app, &selection.url).await?;
+    let (dubbing, seasons) = tracks
+        .into_iter()
         .find(|(dubbing, _)| dubbing.name == selection.dubbing)
         .context("dub not found")?;
     let episode = match (selection.season, selection.episode) {
-        (Some(season), Some(number)) if seasons.get(&season).is_some_and(|episodes| episodes.contains(&number)) => {
+        (Some(season), Some(number))
+            if seasons
+                .get(&season)
+                .is_some_and(|episodes| episodes.contains(&number)) =>
+        {
             Some(Episode { season, number })
         }
         (None, None) if seasons.is_empty() => None,
         _ => bail!("episode not found"),
     };
-    app.rezka.playback(&movie, &dubbing, episode).await
+    let playback = app.rezka.playback(&movie, &dubbing, episode).await?;
+    *app.playback.lock().await = Some((key, playback.clone(), Instant::now()));
+    Ok(playback)
 }
 
-async fn qualities(State(app): State<Arc<App>>, Json(selection): Json<Selection>) -> ApiResult<Value> {
-    let playback = resolve(&app, &selection).await
-        .map_err(|_| error(StatusCode::BAD_GATEWAY, "Не удалось получить варианты качества"))?;
+async fn qualities(
+    State(app): State<Arc<App>>,
+    Json(selection): Json<Selection>,
+) -> ApiResult<Value> {
+    let playback = resolve(&app, &selection).await.map_err(|_| {
+        error(
+            StatusCode::BAD_GATEWAY,
+            "Не удалось получить варианты качества",
+        )
+    })?;
     Ok(Json(json!(playback.qualities().collect::<Vec<_>>())))
 }
 
 fn valid_id(id: &str) -> bool {
-    id.len() == 64 && id.bytes().all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+    id.len() == 64
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
 }
 
 fn valid_file(name: &str) -> bool {
-    matches!(name, "index.m3u8" | "init.mp4") || name.strip_prefix("segment-")
-        .and_then(|name| name.strip_suffix(".m4s"))
-        .is_some_and(|i| !i.is_empty() && i.bytes().all(|byte| byte.is_ascii_digit()))
+    matches!(name, "index.m3u8" | "init.mp4")
+        || name
+            .strip_prefix("segment-")
+            .and_then(|name| name.strip_suffix(".m4s"))
+            .is_some_and(|i| !i.is_empty() && i.bytes().all(|byte| byte.is_ascii_digit()))
 }
 
-async fn prepare(State(app): State<Arc<App>>, Json(selection): Json<Selection>) -> ApiResult<JobStatus> {
+async fn prepare(
+    State(app): State<Arc<App>>,
+    Json(selection): Json<Selection>,
+) -> ApiResult<JobStatus> {
     if selection.quality.trim().is_empty()
         || selection.quality.len() > 32
         || app.rezka.title_from_url(&selection.url).is_err()
     {
         return Err(error(StatusCode::BAD_REQUEST, "Укажите видео и качество"));
     }
-    let id = format!("{:x}", Sha256::digest(serde_json::to_vec(&selection).expect("serialize selection")));
+    let id = format!(
+        "{:x}",
+        Sha256::digest(serde_json::to_vec(&selection).expect("serialize selection"))
+    );
     let mut jobs = app.jobs.lock().await;
     if let Some(job) = jobs.get_mut(&id) {
         if job.phase != Phase::Failed {
             job.used = Instant::now();
-            return Ok(Json(JobStatus { id, phase: job.phase }));
+            return Ok(Json(JobStatus {
+                id,
+                phase: job.phase,
+            }));
         }
         fs::remove_dir_all(app.root.join(&id)).await.ok();
         jobs.remove(&id);
     }
 
-    while jobs.len() >= MAX_JOBS || jobs.values().map(|job| job.bytes).sum::<u64>() > CACHE_LIMIT - MAX_ITEM {
-        let candidate = jobs.iter()
-            .filter(|(_, job)| job.phase == Phase::Failed || (job.phase == Phase::Complete && job.used.elapsed() > Duration::from_secs(120)))
+    while jobs.len() >= MAX_JOBS
+        || jobs.values().map(|job| job.bytes).sum::<u64>() > CACHE_LIMIT - MAX_ITEM
+    {
+        let candidate = jobs
+            .iter()
+            .filter(|(_, job)| {
+                job.phase == Phase::Failed
+                    || (job.phase == Phase::Complete
+                        && job.used.elapsed() > Duration::from_secs(120))
+            })
             .min_by_key(|(_, job)| job.used)
             .map(|(id, _)| id.clone());
         let Some(candidate) = candidate else {
-            return Err(error(StatusCode::TOO_MANY_REQUESTS, "Кэш занят, попробуйте чуть позже"));
+            return Err(error(
+                StatusCode::TOO_MANY_REQUESTS,
+                "Кэш занят, попробуйте чуть позже",
+            ));
         };
         if let Err(err) = fs::remove_dir_all(app.root.join(&candidate)).await {
             if err.kind() != std::io::ErrorKind::NotFound {
@@ -231,13 +374,28 @@ async fn prepare(State(app): State<Arc<App>>, Json(selection): Json<Selection>) 
         jobs.remove(&candidate);
     }
 
-    jobs.insert(id.clone(), Job { phase: Phase::Queued, used: Instant::now(), bytes: MAX_ITEM });
+    jobs.insert(
+        id.clone(),
+        Job {
+            phase: Phase::Queued,
+            used: Instant::now(),
+            bytes: MAX_ITEM,
+        },
+    );
     drop(jobs);
     let new_id = id.clone();
     tokio::spawn(async move {
-        let _permit = app.ingest.acquire().await.expect("ingest semaphore lives with app");
+        let _permit = app
+            .ingest
+            .acquire()
+            .await
+            .expect("ingest semaphore lives with app");
         set_phase(&app, &new_id, Phase::Preparing).await;
-        let result = timeout(Duration::from_secs(60 * 60), ingest(&app, &new_id, &selection)).await;
+        let result = timeout(
+            Duration::from_secs(60 * 60),
+            ingest(&app, &new_id, &selection),
+        )
+        .await;
         let path = app.root.join(&new_id);
         if matches!(result, Ok(Ok(()))) {
             let bytes = cache_size(&path).await.unwrap_or(MAX_ITEM);
@@ -250,7 +408,10 @@ async fn prepare(State(app): State<Arc<App>>, Json(selection): Json<Selection>) 
             set_phase(&app, &new_id, Phase::Failed).await;
         }
     });
-    Ok(Json(JobStatus { id, phase: Phase::Queued }))
+    Ok(Json(JobStatus {
+        id,
+        phase: Phase::Queued,
+    }))
 }
 
 async fn set_phase(app: &App, id: &str, phase: Phase) {
@@ -268,35 +429,83 @@ async fn cache_size(path: &Path) -> Result<u64> {
     Ok(total)
 }
 
+async fn playlist_ready(path: &Path) -> bool {
+    fs::read_to_string(path.join("index.m3u8"))
+        .await
+        .is_ok_and(|playlist| {
+            playlist.lines().any(|line| {
+                line.strip_prefix("#EXT-X-TARGETDURATION:")
+                    .and_then(|duration| duration.parse::<u32>().ok())
+                    .is_some_and(|seconds| seconds > 0)
+            })
+        })
+}
+
 async fn ingest(app: &App, id: &str, selection: &Selection) -> Result<()> {
     let playback = resolve(app, selection).await?;
     let path = app.root.join(id);
     fs::create_dir(&path).await?;
     for mut command in app.rezka.stream_input(&playback, &selection.quality)? {
-        command.current_dir(&path).stderr(std::process::Stdio::null()).args([
-            "-map", "0:v:0", "-map", "0:a:0?", "-c", "copy", "-f", "hls",
-            "-hls_segment_type", "fmp4", "-hls_time", "2",
-            "-hls_playlist_type", "event", "-hls_flags", "temp_file",
-            "-hls_fmp4_init_filename", "init.mp4", "-hls_segment_filename",
-            "segment-%07d.m4s", "index.m3u8",
-        ]);
+        let mut diagnostics = tempfile::tempfile()?;
+        command
+            .current_dir(&path)
+            .stderr(diagnostics.try_clone()?)
+            .args([
+                "-map",
+                "0:v:0",
+                "-map",
+                "0:a:0?",
+                "-c",
+                "copy",
+                "-f",
+                "hls",
+                "-hls_segment_type",
+                "fmp4",
+                "-hls_time",
+                "2",
+                "-hls_playlist_type",
+                "event",
+                "-hls_flags",
+                "temp_file",
+                "-hls_fmp4_init_filename",
+                "init.mp4",
+                "-hls_segment_filename",
+                "segment-%07d.m4s",
+                "index.m3u8",
+            ]);
         let mut child = command.spawn()?;
+        let mut published = false;
         loop {
             if let Some(status) = child.try_wait()? {
-                if status.success() && fs::try_exists(path.join("segment-0000000.m4s")).await? {
-                    ensure!(cache_size(&path).await? <= MAX_ITEM, "media exceeds cache item limit");
-                    fs::write(path.join(".complete"), b"").await?;
+                if status.success() && playlist_ready(&path).await {
+                    ensure!(
+                        cache_size(&path).await? <= MAX_ITEM,
+                        "media exceeds cache item limit"
+                    );
+                    fs::write(path.join(".complete-v1"), b"").await?;
                     return Ok(());
                 }
+                diagnostics.rewind()?;
+                let mut detail = String::new();
+                diagnostics.take(4096).read_to_string(&mut detail).ok();
+                let safe = regex::Regex::new(r#"https?://[^\s\]<>"]+"#).expect("URL redaction");
+                eprintln!(
+                    "media preparation exited {status}: {}",
+                    safe.replace_all(detail.trim(), "[upstream]")
+                );
                 break;
             }
-            if fs::try_exists(path.join("index.m3u8")).await? {
-                ensure!(cache_size(&path).await? <= MAX_ITEM, "media exceeds cache item limit");
+            if playlist_ready(&path).await {
+                ensure!(
+                    cache_size(&path).await? <= MAX_ITEM,
+                    "media exceeds cache item limit"
+                );
                 set_phase(app, id, Phase::Streaming).await;
+                published = true;
             }
             sleep(Duration::from_secs(1)).await;
         }
-        ensure!(!fs::try_exists(path.join("index.m3u8")).await?, "stream interrupted after publication");
+        ensure!(!published, "stream interrupted after publication");
         let mut entries = fs::read_dir(&path).await?;
         while let Some(entry) = entries.next_entry().await? {
             fs::remove_file(entry.path()).await?;
@@ -305,27 +514,54 @@ async fn ingest(app: &App, id: &str, selection: &Selection) -> Result<()> {
     bail!("no available CDN for selected quality")
 }
 
-async fn status(State(app): State<Arc<App>>, RoutePath(id): RoutePath<String>) -> ApiResult<JobStatus> {
+async fn status(
+    State(app): State<Arc<App>>,
+    RoutePath(id): RoutePath<String>,
+) -> ApiResult<JobStatus> {
     let mut jobs = app.jobs.lock().await;
-    let job = jobs.get_mut(&id).ok_or_else(|| error(StatusCode::NOT_FOUND, "Загрузка не найдена"))?;
+    let job = jobs
+        .get_mut(&id)
+        .ok_or_else(|| error(StatusCode::NOT_FOUND, "Загрузка не найдена"))?;
     job.used = Instant::now();
-    Ok(Json(JobStatus { id, phase: job.phase }))
+    Ok(Json(JobStatus {
+        id,
+        phase: job.phase,
+    }))
 }
 
-async fn media_file(State(app): State<Arc<App>>, RoutePath((id, file)): RoutePath<(String, String)>, request: Request) -> Response {
+async fn media_file(
+    State(app): State<Arc<App>>,
+    RoutePath((id, file)): RoutePath<(String, String)>,
+    request: Request,
+) -> Response {
     if !valid_id(&id) || !valid_file(&file) {
         return StatusCode::NOT_FOUND.into_response();
     }
     {
         let mut jobs = app.jobs.lock().await;
-        let Some(job) = jobs.get_mut(&id) else { return StatusCode::NOT_FOUND.into_response() };
+        let Some(job) = jobs.get_mut(&id) else {
+            return StatusCode::NOT_FOUND.into_response();
+        };
         job.used = Instant::now();
     }
     let path = app.root.join(id).join(&file);
     if file == "index.m3u8" {
-        let Ok(playlist) = fs::read_to_string(path).await else { return StatusCode::NOT_FOUND.into_response() };
-        let playlist = playlist.replacen("#EXTM3U\n", "#EXTM3U\n#EXT-X-START:TIME-OFFSET=0,PRECISE=YES\n", 1);
-        return ([(header::CONTENT_TYPE, "application/vnd.apple.mpegurl"), (header::CACHE_CONTROL, "no-store")], playlist).into_response();
+        let Ok(playlist) = fs::read_to_string(path).await else {
+            return StatusCode::NOT_FOUND.into_response();
+        };
+        let playlist = playlist.replacen(
+            "#EXTM3U\n",
+            "#EXTM3U\n#EXT-X-START:TIME-OFFSET=0,PRECISE=YES\n",
+            1,
+        );
+        return (
+            [
+                (header::CONTENT_TYPE, "application/vnd.apple.mpegurl"),
+                (header::CACHE_CONTROL, "no-store"),
+            ],
+            playlist,
+        )
+            .into_response();
     }
     match ServeFile::new(path).oneshot(request).await {
         Ok(response) => response.map(Body::new),
@@ -344,5 +580,15 @@ mod tests {
         assert!(!valid_file("index.m3u8.tmp"));
         assert!(!valid_file("../secret"));
         assert!(!valid_id(".."));
+    }
+
+    #[tokio::test]
+    async fn incomplete_header_is_not_a_playable_playlist() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("index.m3u8");
+        fs::write(&path, "#EXTM3U\n#EXT-X-TARGETDURATION:0\n").await.unwrap();
+        assert!(!playlist_ready(dir.path()).await);
+        fs::write(&path, "#EXTM3U\n#EXT-X-TARGETDURATION:2\n").await.unwrap();
+        assert!(playlist_ready(dir.path()).await);
     }
 }
