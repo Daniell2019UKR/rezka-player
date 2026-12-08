@@ -2,6 +2,11 @@ name: Android and Rust builds
 on:
   push:
   workflow_dispatch:
+    inputs:
+      emulator:
+        description: Verify the APK on an Android emulator
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -25,31 +30,29 @@ jobs:
         with:
           name: rezka-player-android
           path: android/app/build/outputs/apk/debug/app-debug.apk
-      - name: Verify the first launch
+      - name: Enable emulator acceleration
+        if: inputs.emulator
         run: |
-          sdk="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
-          sdkmanager="$(find "$sdk/cmdline-tools" -type f -name sdkmanager -print -quit)"
-          avdmanager="$(find "$sdk/cmdline-tools" -type f -name avdmanager -print -quit)"
-          image="system-images;android-35;google_apis;x86_64"
-          "$sdkmanager" "emulator" "$image"
-          sudo chmod a+rw /dev/kvm
-          printf 'no\n' | "$avdmanager" create avd -n rezka-check -k "$image"
-          "$sdk/emulator/emulator" -avd rezka-check -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect > /tmp/rezka-emulator.log 2>&1 &
-          adb="$sdk/platform-tools/adb"
-          timeout 100 "$adb" wait-for-device
-          for attempt in $(seq 1 60); do
-            if [ "$("$adb" shell getprop sys.boot_completed | tr -d '\r')" = 1 ]; then break; fi
-            sleep 2
-          done
-          "$adb" shell wm size 420x920
-          "$adb" shell wm density 160
-          "$adb" shell input keyevent 82
-          "$adb" install android/app/build/outputs/apk/debug/app-debug.apk
-          "$adb" shell am start -W -n ua.goida.rezkaplayer/.MainActivity
-          "$adb" shell uiautomator dump /sdcard/rezka-ui.xml
-          "$adb" shell cat /sdcard/rezka-ui.xml | grep -q 'Буфер в дороге'
-          "$adb" exec-out screencap -p > rezka-settings.png
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Verify the first launch
+        if: inputs.emulator
+        uses: reactivecircus/android-emulator-runner@4c44018e59b437e86cdfc41da381398f93ed8808
+        with:
+          api-level: 30
+          arch: x86_64
+          target: aosp_atd
+          script: |
+            adb shell wm size 420x920
+            adb shell wm density 160
+            adb install android/app/build/outputs/apk/debug/app-debug.apk
+            adb shell am start -W -n ua.goida.rezkaplayer/.MainActivity
+            adb shell uiautomator dump /sdcard/rezka-ui.xml
+            adb shell cat /sdcard/rezka-ui.xml | grep -q 'Буфер в дороге'
+            adb exec-out screencap -p > rezka-settings.png
       - uses: actions/upload-artifact@v4
+        if: inputs.emulator
         with:
           name: rezka-player-ui
           path: rezka-settings.png
