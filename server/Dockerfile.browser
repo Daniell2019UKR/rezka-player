@@ -1,0 +1,6 @@
+FROM debian:bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates chromium-driver xvfb xauth \
+    && rm -rf /var/lib/apt/lists/*
+ENV HOME=/tmp
+USER 65534:65534
+ENTRYPOINT ["xvfb-run", "-a", "chromedriver", "--port=9515", "--allowed-ips="]

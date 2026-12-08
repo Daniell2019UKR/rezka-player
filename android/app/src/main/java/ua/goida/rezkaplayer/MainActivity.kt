@@ -1,0 +1,528 @@
+package ua.goida.rezkaplayer
+
+import android.content.ActivityNotFoundException
+import android.content.Context
+import android.content.Intent
+import android.content.SharedPreferences
+import android.net.Uri
+import android.os.Bundle
+import android.view.WindowManager
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.ui.PlayerView
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+class MainActivity : ComponentActivity() {
+    private var shared by mutableStateOf("")
+    private var foreground by mutableStateOf(false)
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        shared = intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
+        val prefs = getSharedPreferences("player", MODE_PRIVATE)
+        setContent {
+            val colors = darkColorScheme(
+                primary = Color(0xFFA0E0C5), onPrimary = Color(0xFF003827),
+                primaryContainer = Color(0xFF1C513F), onPrimaryContainer = Color(0xFFBBFCE0),
+                secondaryContainer = Color(0xFF263C35), onSecondaryContainer = Color(0xFFD7EEE5),
+                background = Color(0xFF0F1714), surface = Color(0xFF14201B),
+                surfaceContainer = Color(0xFF1D2A25), surfaceContainerHigh = Color(0xFF2A3932),
+                onSurface = Color(0xFFE2EEE8), onSurfaceVariant = Color(0xFFBDD0C5),
+            )
+            MaterialExpressiveTheme(colorScheme = colors) {
+                App(prefs, shared, foreground)
+            }
+        }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        foreground = true
+    }
+
+    override fun onStop() {
+        foreground = false
+        super.onStop()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        shared = intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
+    }
+}
+
+@Composable
+private fun App(prefs: SharedPreferences, shared: String, foreground: Boolean) {
+    val scope = rememberCoroutineScope()
+    var server by rememberSaveable { mutableStateOf(prefs.getString("server", "https://mac.west-bangus.ts.net:9449").orEmpty()) }
+    var token by rememberSaveable { mutableStateOf(prefs.getString("token", "").orEmpty()) }
+    var settings by remember { mutableStateOf(BufferSettings(prefs.getInt("start", 12), prefs.getInt("ahead", 120), prefs.getInt("next", 20))) }
+    var page by rememberSaveable { mutableStateOf(if (token.isEmpty()) "settings" else "rezka") }
+    var query by rememberSaveable { mutableStateOf("") }
+    var youtube by rememberSaveable { mutableStateOf("") }
+    var filmId by rememberSaveable { mutableStateOf<String?>(null) }
+    var movies by remember { mutableStateOf<List<Movie>>(emptyList()) }
+    var movie by remember { mutableStateOf<Movie?>(null) }
+    var dubs by remember { mutableStateOf<List<Dub>>(emptyList()) }
+    var pickedDub by remember { mutableStateOf<Dub?>(null) }
+    var selection by remember { mutableStateOf<Selection?>(null) }
+    var qualities by remember { mutableStateOf<List<String>>(emptyList()) }
+    var watch by remember { mutableStateOf<Selection?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    var notice by remember { mutableStateOf("") }
+    var operation by remember { mutableStateOf<Job?>(null) }
+    val api = remember(server, token) { PlayerApi(server.trim(), token.trim()) }
+
+    fun run(action: suspend () -> Unit) {
+        operation?.cancel()
+        operation = scope.launch {
+            busy = true
+            notice = ""
+            try {
+                action()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (e: Exception) {
+                notice = e.localizedMessage ?: "Проверьте подключение и повторите"
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    fun changePage(target: String) {
+        operation?.cancel()
+        watch = null
+        notice = ""
+        page = target
+    }
+
+    fun choose(dub: Dub, episode: Episode?) {
+        val item = Selection(checkNotNull(movie), dub, episode)
+        selection = item
+        qualities = emptyList()
+        run {
+            qualities = api.qualities(item)
+            if (qualities.isEmpty()) notice = "Нет доступных вариантов качества"
+        }
+    }
+
+    LaunchedEffect(shared) {
+        if (shared.isBlank()) return@LaunchedEffect
+        val link = Regex("https?://[^\\s]+").find(shared)?.value ?: shared
+        val id = youtubeId(link)
+        if (id != null) {
+            changePage("youtube")
+            youtube = link
+            filmId = id
+        } else {
+            changePage(if (token.isBlank()) "settings" else "rezka")
+            query = link
+        }
+    }
+
+    BackHandler(watch != null || movie != null || page != "rezka") {
+        when {
+            watch != null -> watch = null
+            page != "rezka" -> changePage("rezka")
+            choiceIsOpen(pickedDub, selection) -> {
+                operation?.cancel()
+                if (selection != null && pickedDub?.episodes?.isNotEmpty() == true) {
+                    selection = null
+                } else {
+                    selection = null
+                    pickedDub = null
+                }
+                notice = ""
+            }
+            else -> {
+                operation?.cancel()
+                movie = null
+                notice = ""
+            }
+        }
+    }
+
+    Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
+        bottomBar = {
+            if (watch == null) {
+                NavigationBar(containerColor = MaterialTheme.colorScheme.surfaceContainer) {
+                    listOf("rezka" to "Резка", "youtube" to "YouTube", "settings" to "Настройки").forEach { (key, label) ->
+                        NavigationBarItem(
+                            selected = page == key,
+                            onClick = { changePage(key) },
+                            icon = { Text(when (key) { "rezka" -> "▶"; "youtube" -> "▷"; else -> "⚙" }) },
+                            label = { Text(label) }
+                        )
+                    }
+                }
+            }
+        }
+    ) { insets ->
+        val active = watch
+        Box(Modifier.fillMaxSize().padding(insets), contentAlignment = Alignment.TopCenter) {
+            if (active != null) {
+                WatchScreen(active, api, settings, foreground) { watch = null }
+                return@Box
+            }
+            LazyColumn(
+                Modifier.widthIn(max = 640.dp).fillMaxWidth(),
+                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 18.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                item {
+                    Text(
+                        when (page) { "youtube" -> "YouTube"; "settings" -> "Настройки"; else -> movie?.title ?: "Резка" },
+                        style = MaterialTheme.typography.displaySmall
+                    )
+                }
+                when (page) {
+                    "settings" -> {
+                        item {
+                            OutlinedTextField(server, { server = it }, label = { Text("Адрес сервера") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        }
+                        item {
+                            OutlinedTextField(token, { token = it }, label = { Text("Ключ доступа") }, visualTransformation = PasswordVisualTransformation(), singleLine = true, modifier = Modifier.fillMaxWidth())
+                        }
+                        item {
+                            Surface(shape = RoundedCornerShape(28.dp), color = MaterialTheme.colorScheme.surfaceContainer) {
+                                Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Text("Буфер в дороге", style = MaterialTheme.typography.titleLarge)
+                                    BufferSlider("Перед стартом", settings.start, 3..30) { settings = settings.copy(start = it) }
+                                    BufferSlider("Запас вперёд", settings.ahead, 30..300) { settings = settings.copy(ahead = it) }
+                                    BufferSlider("Следующая серия", settings.next, 0..60) { settings = settings.copy(next = it) }
+                                }
+                            }
+                        }
+                        item {
+                            BigButton("Сохранить настройки", server.startsWith("https://") && token.trim().length >= 32) {
+                                prefs.edit().putString("server", server.trim()).putString("token", token.trim())
+                                    .putInt("start", settings.start).putInt("ahead", settings.ahead).putInt("next", settings.next).apply()
+                                changePage("rezka")
+                            }
+                        }
+                    }
+                    "youtube" -> {
+                        item {
+                            OutlinedTextField(youtube, { youtube = it }, label = { Text("Ссылка на видео YouTube") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        }
+                        item {
+                            BigButton("Открыть видео", youtube.isNotBlank()) {
+                                filmId = youtubeId(youtube)
+                                notice = if (filmId == null) "Проверьте ссылку на видео YouTube" else ""
+                            }
+                        }
+                        filmId?.let { id -> item { YouTube(id, foreground) } }
+                    }
+                    else -> {
+                        if (movie == null) {
+                            item {
+                                OutlinedTextField(query, { query = it }, label = { Text("Название или ссылка на Резку") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                            }
+                            item {
+                                BigButton("Найти видео", query.isNotBlank() && !busy && token.isNotBlank()) {
+                                    run {
+                                        movies = api.search(query)
+                                        if (movies.isEmpty()) notice = "По этому запросу ничего не найдено"
+                                    }
+                                }
+                            }
+                            if (token.isBlank()) item {
+                                TextButton({ changePage("settings") }) { Text("Подключить сервер") }
+                            }
+                            items(movies) { found ->
+                                ChoiceRow(found.title, found.details) {
+                                    movie = found
+                                    dubs = emptyList()
+                                    selection = null
+                                    pickedDub = null
+                                    run {
+                                        dubs = api.dubs(found)
+                                        if (dubs.isEmpty()) notice = "Озвучки не найдены"
+                                    }
+                                }
+                            }
+                        } else {
+                            item {
+                                TextButton(onClick = {
+                                    operation?.cancel()
+                                    if (selection != null && pickedDub?.episodes?.isNotEmpty() == true) {
+                                        selection = null
+                                    } else if (pickedDub != null || selection != null) {
+                                        selection = null
+                                        pickedDub = null
+                                    } else movie = null
+                                    notice = ""
+                                }) { Text("Назад") }
+                            }
+                            val item = selection
+                            val dub = pickedDub
+                            when {
+                                item != null -> {
+                                    item { Text(item.episode?.toString() ?: "Качество видео", style = MaterialTheme.typography.titleLarge) }
+                                    items(qualities) { quality ->
+                                        ChoiceRow(quality, "") { watch = item.copy(quality = quality) }
+                                    }
+                                    if (!busy && qualities.isEmpty()) item {
+                                        TextButton(onClick = { choose(item.dub, item.episode) }) { Text("Повторить запрос") }
+                                    }
+                                }
+                                dub != null -> {
+                                    item { Text(dub.name, style = MaterialTheme.typography.titleLarge) }
+                                    items(dub.episodes) { episode -> ChoiceRow(episode.toString(), "") { choose(dub, episode) } }
+                                }
+                                else -> {
+                                    item { Text("Озвучка", style = MaterialTheme.typography.titleLarge) }
+                                    items(dubs) { voice ->
+                                        ChoiceRow(voice.name, "") {
+                                            pickedDub = voice
+                                            if (voice.episodes.isEmpty()) choose(voice, null)
+                                        }
+                                    }
+                                    if (!busy && dubs.isEmpty()) item {
+                                        TextButton(onClick = { run { movie?.let { dubs = api.dubs(it) } } }) { Text("Повторить запрос") }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                item {
+                    AnimatedVisibility(busy) { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+                    if (notice.isNotEmpty()) Text(notice, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+    }
+}
+
+private fun choiceIsOpen(dub: Dub?, selection: Selection?) = dub != null || selection != null
+
+@Composable
+private fun BigButton(label: String, enabled: Boolean, action: () -> Unit) {
+    Button(action, enabled = enabled, modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp)) {
+        Text(label, style = MaterialTheme.typography.titleMedium)
+    }
+}
+
+@Composable
+private fun ChoiceRow(title: String, details: String, action: () -> Unit) {
+    Surface(onClick = action, color = MaterialTheme.colorScheme.surfaceContainer, shape = RoundedCornerShape(22.dp)) {
+        Row(Modifier.fillMaxWidth().heightIn(min = 54.dp).padding(15.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(title, style = MaterialTheme.typography.titleMedium)
+                if (details.isNotBlank()) Text(details, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Text("›", style = MaterialTheme.typography.titleLarge)
+        }
+    }
+}
+
+@Composable
+private fun BufferSlider(label: String, value: Int, range: IntRange, update: (Int) -> Unit) {
+    Column {
+        Text("$label · $value с")
+        Slider(value.toFloat(), { update(it.toInt()) }, valueRange = range.first.toFloat()..range.last.toFloat())
+    }
+}
+
+@androidx.annotation.OptIn(UnstableApi::class)
+@Composable
+private fun WatchScreen(first: Selection, api: PlayerApi, settings: BufferSettings, foreground: Boolean, close: () -> Unit) {
+    val context = LocalContext.current
+    val playback = remember(first, api, settings) {
+        Playback(context, api, settings, Playback.cache(context))
+    }
+    val player = playback.player
+    var current by remember(first) { mutableStateOf(first) }
+    var status by remember(first) { mutableStateOf("Сервер получает видео") }
+    var nextStatus by remember(first) { mutableStateOf("") }
+    var error by remember(first) { mutableStateOf("") }
+    var buffered by remember(first) { mutableIntStateOf(0) }
+    var started by remember(first) { mutableStateOf(false) }
+    var initialTarget by remember(first) { mutableIntStateOf(settings.start) }
+    var ready by remember(first) { mutableStateOf(false) }
+    var attempt by remember(first) { mutableIntStateOf(0) }
+    var resumeOnStart by remember(first) { mutableStateOf(false) }
+    var networkFailure by remember(first) { mutableStateOf(false) }
+    val queued = remember(first) { mutableMapOf<Int, Selection>() }
+
+    DisposableEffect(player) {
+        val window = (context as? ComponentActivity)?.window
+        window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        val listener = object : Player.Listener {
+            override fun onMediaItemTransition(mediaItem: androidx.media3.common.MediaItem?, reason: Int) {
+                queued[player.currentMediaItemIndex]?.let { current = it }
+            }
+            override fun onPlayerError(failure: PlaybackException) {
+                networkFailure = failure.errorCode in 2001..2004
+                error = if (networkFailure) "Связь прервалась. Ждём сеть…" else "Видео не удалось воспроизвести"
+            }
+        }
+        player.addListener(listener)
+        onDispose {
+            window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            player.removeListener(listener)
+            player.release()
+        }
+    }
+
+    LaunchedEffect(foreground) {
+        if (!foreground) {
+            resumeOnStart = player.playWhenReady
+            player.pause()
+        } else if (resumeOnStart) player.play()
+    }
+
+    LaunchedEffect(first, attempt) {
+        if (ready) {
+            player.prepare()
+            return@LaunchedEffect
+        }
+        try {
+            val url = api.prepare(first) { status = it }
+            status = "Наполняем буфер"
+            queued[0] = first
+            player.setMediaSource(playback.source(url), 0L)
+            player.prepare()
+            ready = true
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            error = failure.localizedMessage ?: "Не удалось открыть видео"
+        }
+    }
+
+    LaunchedEffect(current, ready) {
+        if (!ready || settings.next == 0) return@LaunchedEffect
+        val next = current.next() ?: return@LaunchedEffect
+        val index = player.currentMediaItemIndex + 1
+        if (queued[index] == next) return@LaunchedEffect
+        nextStatus = "Готовим следующую серию"
+        while (true) {
+            try {
+                val url = api.prepare(next)
+                queued[index] = next
+                player.addMediaSource(playback.source(url))
+                nextStatus = "Следующая серия в очереди"
+                break
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: java.io.IOException) {
+                delay(2500)
+            } catch (_: Exception) {
+                nextStatus = "Следующая серия в выбранном качестве недоступна"
+                break
+            }
+        }
+    }
+
+    LaunchedEffect(ready, foreground) {
+        if (!ready) return@LaunchedEffect
+        while (true) {
+            buffered = (player.totalBufferedDuration / 1000).toInt()
+            initialTarget = playback.startupSeconds(settings)
+            if (foreground && !started && player.playbackState == Player.STATE_READY &&
+                (buffered >= initialTarget || (!player.isCurrentMediaItemLive && player.bufferedPercentage == 100))
+            ) {
+                started = true
+                status = ""
+                player.play()
+            }
+            if (foreground && networkFailure && player.playerError != null) {
+                delay(2500)
+                networkFailure = false
+                error = ""
+                player.prepare()
+            }
+            if (started && error.isBlank()) {
+                status = if (player.playbackState == Player.STATE_BUFFERING) "Пополняем буфер" else ""
+            }
+            delay(500)
+        }
+    }
+
+    Column(
+        Modifier.widthIn(max = 920.dp).fillMaxWidth().padding(horizontal = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        TextButton(close) { Text("Назад") }
+        Text(first.movie.title, style = MaterialTheme.typography.headlineMedium)
+        Text(listOfNotNull(current.episode?.toString(), current.quality).joinToString(" · "), color = MaterialTheme.colorScheme.onSurfaceVariant)
+        AndroidView(
+            factory = { PlayerView(it).apply { this.player = player; controllerAutoShow = true } },
+            modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f)
+        )
+        Text(if (buffered == 0) status else "В буфере $buffered с", style = MaterialTheme.typography.titleMedium)
+        if (status.isNotEmpty() || buffered > 0) {
+            val target = if (started) settings.ahead else initialTarget
+            if (buffered == 0 && !ready) LinearProgressIndicator(Modifier.fillMaxWidth())
+            else LinearProgressIndicator({ (buffered.toFloat() / target).coerceIn(0f, 1f) }, Modifier.fillMaxWidth())
+        }
+        if (nextStatus.isNotEmpty()) Text(nextStatus, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (error.isNotEmpty()) {
+            Text(error, color = MaterialTheme.colorScheme.error)
+            TextButton({ error = ""; networkFailure = false; attempt++ }) { Text("Повторить") }
+        }
+    }
+}
+
+@Composable
+private fun YouTube(id: String, foreground: Boolean) {
+    val context = LocalContext.current
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        if (foreground) key(id) {
+            AndroidView(
+                factory = {
+                    WebView(it).apply {
+                        settings.javaScriptEnabled = true
+                        settings.domStorageEnabled = true
+                        settings.allowFileAccess = false
+                        settings.allowContentAccess = false
+                        webViewClient = WebViewClient()
+                        val frame = """<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1">
+                            <style>html,body,iframe{margin:0;width:100%;height:100%;border:0;background:#000}</style>
+                            <iframe title="YouTube" src="https://www.youtube.com/embed/$id?playsinline=1"
+                              referrerpolicy="strict-origin-when-cross-origin" allow="encrypted-media; picture-in-picture"></iframe>"""
+                        loadDataWithBaseURL("https://ua.goida.rezkaplayer", frame, "text/html", "UTF-8", null)
+                    }
+                },
+                onRelease = { it.stopLoading(); it.destroy() },
+                modifier = Modifier.fillMaxWidth().heightIn(min = 240.dp).aspectRatio(16f / 9f)
+            )
+        }
+        TextButton({
+            try {
+                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/watch?v=$id")))
+            } catch (_: ActivityNotFoundException) { }
+        }) { Text("Открыть в YouTube") }
+    }
+}

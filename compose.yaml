@@ -1,0 +1,32 @@
+name: rezka-player
+services:
+  player:
+    build:
+      context: .
+      dockerfile: server/Dockerfile
+    init: true
+    restart: unless-stopped
+    user: "${PLAYER_UID:-1000}:${PLAYER_GID:-1000}"
+    ports:
+      - "127.0.0.1:${PLAYER_PORT:-8789}:8080"
+    environment:
+      PLAYER_TOKEN: ${PLAYER_TOKEN:?Set PLAYER_TOKEN}
+      REZKA_MIRRORS: ${REZKA_MIRRORS:?Set REZKA_MIRRORS}
+      REZKA_PROXIES: ${REZKA_PROXIES:-}
+      REZKA_BROWSER_URL: http://browser:9515/
+      PLAYER_CACHE: /cache
+    volumes:
+      - type: bind
+        source: ${PLAYER_CACHE_DIR:?Set PLAYER_CACHE_DIR}
+        target: /cache
+        bind:
+          create_host_path: false
+    depends_on:
+      - browser
+  browser:
+    build:
+      context: server
+      dockerfile: Dockerfile.browser
+    init: true
+    restart: unless-stopped
+    shm_size: 256m
