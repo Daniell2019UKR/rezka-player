@@ -42,8 +42,10 @@ jobs:
         with:
           api-level: 30
           arch: x86_64
-          target: aosp_atd
+          target: default
+          profile: pixel_2
           script: |
+            adb shell input keyevent 82
             adb shell wm size 420x920
             adb shell wm density 160
             adb install android/app/build/outputs/apk/debug/app-debug.apk
