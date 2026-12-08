@@ -19,7 +19,7 @@ jobs:
       - run: |
           sdk="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
           sdkmanager="$(find "$sdk/cmdline-tools" -type f -name sdkmanager -print -quit)"
-          "$sdkmanager" "platforms;android-37"
+          "$sdkmanager" "platforms;android-37.0"
       - run: gradle -p android :app:assembleDebug
       - uses: actions/upload-artifact@v4
         with:
