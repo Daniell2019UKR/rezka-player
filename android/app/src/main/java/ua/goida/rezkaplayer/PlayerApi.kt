@@ -2,7 +2,9 @@ package ua.goida.rezkaplayer
 
 import java.net.URL
 import java.net.URLEncoder
+import java.io.IOException
 import javax.net.ssl.HttpsURLConnection
+import javax.net.ssl.SSLHandshakeException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -83,7 +85,21 @@ class PlayerApi(val server: String, val token: String) {
     }
 
     suspend fun prepare(selection: Selection, onProgress: (String) -> Unit = {}): String {
-        var job = fetch("/api/jobs", selection.json()) as JSONObject
+        suspend fun load(path: String, data: JSONObject? = null): JSONObject {
+            var retryDelay = 750L
+            while (true) {
+                try {
+                    return fetch(path, data) as JSONObject
+                } catch (failure: SSLHandshakeException) {
+                    throw failure
+                } catch (_: IOException) {
+                    onProgress("Ждём сеть")
+                    delay(retryDelay)
+                    retryDelay = (retryDelay * 2).coerceAtMost(8_000L)
+                }
+            }
+        }
+        var job = load("/api/jobs", selection.json())
         val id = job.getString("id")
         while (true) {
             when (job.getString("phase")) {
@@ -93,7 +109,7 @@ class PlayerApi(val server: String, val token: String) {
                 else -> onProgress("Сервер получает видео")
             }
             delay(1200)
-            job = fetch("/api/jobs/$id") as JSONObject
+            job = load("/api/jobs/$id")
         }
     }
 }

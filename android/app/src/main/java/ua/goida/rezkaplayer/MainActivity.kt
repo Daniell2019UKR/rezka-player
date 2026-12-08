@@ -1,11 +1,12 @@
 package ua.goida.rezkaplayer
 
 import android.content.ActivityNotFoundException
-import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
+import android.content.res.Configuration
 import android.net.Uri
 import android.os.Bundle
+import android.os.SystemClock
 import android.view.WindowManager
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -24,6 +25,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
@@ -37,7 +39,6 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 class MainActivity : ComponentActivity() {
     private var shared by mutableStateOf("")
     private var foreground by mutableStateOf(false)
@@ -316,7 +317,7 @@ private fun App(prefs: SharedPreferences, shared: String, foreground: Boolean) {
                     }
                 }
                 item {
-                    AnimatedVisibility(busy) { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+                    AnimatedVisibility(busy) { LinearWavyProgressIndicator(Modifier.fillMaxWidth()) }
                     if (notice.isNotEmpty()) Text(notice, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
@@ -427,29 +428,29 @@ private fun WatchScreen(first: Selection, api: PlayerApi, settings: BufferSettin
         val index = player.currentMediaItemIndex + 1
         if (queued[index] == next) return@LaunchedEffect
         nextStatus = "Готовим следующую серию"
-        while (true) {
-            try {
-                val url = api.prepare(next)
-                queued[index] = next
-                player.addMediaSource(playback.source(url))
-                nextStatus = "Следующая серия в очереди"
-                break
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (failure: java.io.IOException) {
-                delay(2500)
-            } catch (_: Exception) {
-                nextStatus = "Следующая серия в выбранном качестве недоступна"
-                break
-            }
+        try {
+            val url = api.prepare(next) { progress -> nextStatus = "Следующая серия · $progress" }
+            queued[index] = next
+            player.addMediaSource(playback.source(url))
+            nextStatus = "Следующая серия в очереди"
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            nextStatus = "Следующая серия в выбранном качестве недоступна"
         }
     }
 
     LaunchedEffect(ready, foreground) {
         if (!ready) return@LaunchedEffect
+        val bufferingSince = SystemClock.elapsedRealtime()
         while (true) {
             buffered = (player.totalBufferedDuration / 1000).toInt()
-            initialTarget = playback.startupSeconds(settings)
+            if (!started) {
+                val elapsed = (SystemClock.elapsedRealtime() - bufferingSince) / 1000
+                val slowFill = elapsed >= 5 && buffered < elapsed
+                val currentTarget = if (slowFill) minOf(settings.minimum, settings.start + 8) else settings.start
+                initialTarget = maxOf(initialTarget, currentTarget, playback.startupSeconds(settings))
+            }
             if (foreground && !started && player.playbackState == Player.STATE_READY &&
                 (buffered >= initialTarget || (!player.isCurrentMediaItemLive && player.bufferedPercentage == 100))
             ) {
@@ -470,22 +471,30 @@ private fun WatchScreen(first: Selection, api: PlayerApi, settings: BufferSettin
         }
     }
 
+    val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     Column(
-        Modifier.widthIn(max = 920.dp).fillMaxWidth().padding(horizontal = 16.dp),
+        Modifier.widthIn(max = 920.dp).fillMaxSize().padding(horizontal = 16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        TextButton(close) { Text("Назад") }
-        Text(first.movie.title, style = MaterialTheme.typography.headlineMedium)
+        if (landscape) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                TextButton(close) { Text("Назад") }
+                Text(first.movie.title, style = MaterialTheme.typography.titleMedium, maxLines = 1)
+            }
+        } else {
+            TextButton(close) { Text("Назад") }
+            Text(first.movie.title, style = MaterialTheme.typography.headlineMedium)
+        }
         Text(listOfNotNull(current.episode?.toString(), current.quality).joinToString(" · "), color = MaterialTheme.colorScheme.onSurfaceVariant)
         AndroidView(
             factory = { PlayerView(it).apply { this.player = player; controllerAutoShow = true } },
-            modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f)
+            modifier = Modifier.fillMaxWidth().then(if (landscape) Modifier.weight(1f) else Modifier.aspectRatio(16f / 9f))
         )
         Text(if (buffered == 0) status else "В буфере $buffered с", style = MaterialTheme.typography.titleMedium)
         if (status.isNotEmpty() || buffered > 0) {
             val target = if (started) settings.ahead else initialTarget
-            if (buffered == 0 && !ready) LinearProgressIndicator(Modifier.fillMaxWidth())
-            else LinearProgressIndicator({ (buffered.toFloat() / target).coerceIn(0f, 1f) }, Modifier.fillMaxWidth())
+            if (buffered == 0 && !ready) LinearWavyProgressIndicator(Modifier.fillMaxWidth())
+            else LinearWavyProgressIndicator({ (buffered.toFloat() / target).coerceIn(0f, 1f) }, Modifier.fillMaxWidth())
         }
         if (nextStatus.isNotEmpty()) Text(nextStatus, color = MaterialTheme.colorScheme.onSurfaceVariant)
         if (error.isNotEmpty()) {

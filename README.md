@@ -17,6 +17,6 @@ Android-плеер на Jetpack Compose с Material 3 Expressive и сервер
 
 ## Сборка
 
-- Android SDK 36, Java 17 и Gradle 8.13. Выполните `gradle -p android :app:assembleDebug`.
+- Android SDK 37, Java 17 и Gradle 9.3.1. Выполните `gradle -p android :app:assembleDebug`.
 - Серверные тесты запускаются командой `cargo test --locked --manifest-path server/Cargo.toml`.
 - GitHub Actions собирает отладочный APK.
