@@ -13,6 +13,8 @@ Android-плеер на Jetpack Compose с Material 3 Expressive и сервер
 3. Запустите `docker compose up -d --build`. HTTP API слушает только loopback. Для телефона настройте HTTPS в своём обратном прокси, например через Tailscale Serve в личной сети.
 4. В приложении введите HTTPS-адрес и ключ. Начните с поиска фильма или ссылки на карточку.
 
+Лимиты кэша задают `PLAYER_CACHE_GIB` для всего кэша и `PLAYER_ITEM_GIB` для одного видео. По умолчанию это 128 и 32 ГиБ соответственно.
+
 Каталог, эпизоды, озвучки и список разрешений получаются через код Rust-бота [rezka-telegram-bot](https://github.com/Daniell2019UKR/rezka-telegram-bot). Контейнер Chromium используется для карточек, которым нужен браузерный плеер.
 
 На сервере с уже запущенным WARP от Telegram-бота укажите `REZKA_PROXIES=http://warp:1080` и запустите `docker compose -f compose.yaml -f compose.warp.yaml up -d --build`.

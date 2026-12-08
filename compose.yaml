@@ -15,6 +15,8 @@ services:
       REZKA_PROXIES: ${REZKA_PROXIES:-}
       REZKA_BROWSER_URL: http://browser:9515/
       PLAYER_CACHE: /cache
+      PLAYER_CACHE_GIB: ${PLAYER_CACHE_GIB:-128}
+      PLAYER_ITEM_GIB: ${PLAYER_ITEM_GIB:-32}
     volumes:
       - type: bind
         source: ${PLAYER_CACHE_DIR:?Set PLAYER_CACHE_DIR}

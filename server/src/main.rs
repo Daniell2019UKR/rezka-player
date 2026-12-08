@@ -38,13 +38,14 @@ use tower::ServiceExt;
 use tower_http::services::ServeFile;
 
 const MAX_JOBS: usize = 12;
-const CACHE_LIMIT: u64 = 16 * 1024 * 1024 * 1024;
-const MAX_ITEM: u64 = 4 * 1024 * 1024 * 1024;
+const GIB: u64 = 1024 * 1024 * 1024;
 
 struct App {
     rezka: Rezka,
     token: String,
     root: PathBuf,
+    cache_limit: u64,
+    item_limit: u64,
     jobs: Mutex<BTreeMap<String, Job>>,
     ingest: Semaphore,
     catalog: Mutex<BTreeMap<String, CatalogTitle>>,
@@ -103,12 +104,31 @@ fn error(status: StatusCode, message: &str) -> (StatusCode, Json<Value>) {
     (status, Json(json!({"error": message})))
 }
 
+fn limit(env_name: &str, default: u64) -> Result<u64> {
+    let value = match std::env::var(env_name) {
+        Ok(value) => value
+            .parse::<u64>()
+            .with_context(|| format!("invalid {env_name}"))?,
+        Err(std::env::VarError::NotPresent) => default,
+        Err(error) => return Err(error.into()),
+    };
+    value
+        .checked_mul(GIB)
+        .with_context(|| format!("{env_name} overflows"))
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     let token = std::env::var("PLAYER_TOKEN").context("missing PLAYER_TOKEN")?;
     ensure!(
         token.len() >= 32,
         "PLAYER_TOKEN requires at least 32 characters"
+    );
+    let item_limit = limit("PLAYER_ITEM_GIB", 32)?;
+    let cache_limit = limit("PLAYER_CACHE_GIB", 128)?;
+    ensure!(
+        item_limit > 0 && item_limit <= cache_limit / 2,
+        "cache must fit at least two items"
     );
     let root = PathBuf::from(std::env::var("PLAYER_CACHE").unwrap_or_else(|_| "/cache".into()));
     fs::create_dir_all(&root).await?;
@@ -139,8 +159,10 @@ async fn main() -> Result<()> {
         )?,
         token,
         root,
+        cache_limit,
+        item_limit,
         jobs: Mutex::new(jobs),
-        ingest: Semaphore::new(1),
+        ingest: Semaphore::new(2),
         catalog: Mutex::default(),
         playback: Mutex::default(),
     });
@@ -349,7 +371,7 @@ async fn prepare(
     }
 
     while jobs.len() >= MAX_JOBS
-        || jobs.values().map(|job| job.bytes).sum::<u64>() > CACHE_LIMIT - MAX_ITEM
+        || jobs.values().map(|job| job.bytes).sum::<u64>() > app.cache_limit - app.item_limit
     {
         let candidate = jobs
             .iter()
@@ -379,7 +401,7 @@ async fn prepare(
         Job {
             phase: Phase::Queued,
             used: Instant::now(),
-            bytes: MAX_ITEM,
+            bytes: app.item_limit,
         },
     );
     drop(jobs);
@@ -392,13 +414,13 @@ async fn prepare(
             .expect("ingest semaphore lives with app");
         set_phase(&app, &new_id, Phase::Preparing).await;
         let result = timeout(
-            Duration::from_secs(60 * 60),
+            Duration::from_secs(6 * 60 * 60),
             ingest(&app, &new_id, &selection),
         )
         .await;
         let path = app.root.join(&new_id);
         if matches!(result, Ok(Ok(()))) {
-            let bytes = cache_size(&path).await.unwrap_or(MAX_ITEM);
+            let bytes = cache_size(&path).await.unwrap_or(app.item_limit);
             if let Some(job) = app.jobs.lock().await.get_mut(&new_id) {
                 job.phase = Phase::Complete;
                 job.bytes = bytes;
@@ -479,7 +501,7 @@ async fn ingest(app: &App, id: &str, selection: &Selection) -> Result<()> {
             if let Some(status) = child.try_wait()? {
                 if status.success() && playlist_ready(&path).await {
                     ensure!(
-                        cache_size(&path).await? <= MAX_ITEM,
+                        cache_size(&path).await? <= app.item_limit,
                         "media exceeds cache item limit"
                     );
                     fs::write(path.join(".complete-v1"), b"").await?;
@@ -497,7 +519,7 @@ async fn ingest(app: &App, id: &str, selection: &Selection) -> Result<()> {
             }
             if playlist_ready(&path).await {
                 ensure!(
-                    cache_size(&path).await? <= MAX_ITEM,
+                    cache_size(&path).await? <= app.item_limit,
                     "media exceeds cache item limit"
                 );
                 set_phase(app, id, Phase::Streaming).await;
@@ -586,9 +608,13 @@ mod tests {
     async fn incomplete_header_is_not_a_playable_playlist() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("index.m3u8");
-        fs::write(&path, "#EXTM3U\n#EXT-X-TARGETDURATION:0\n").await.unwrap();
+        fs::write(&path, "#EXTM3U\n#EXT-X-TARGETDURATION:0\n")
+            .await
+            .unwrap();
         assert!(!playlist_ready(dir.path()).await);
-        fs::write(&path, "#EXTM3U\n#EXT-X-TARGETDURATION:2\n").await.unwrap();
+        fs::write(&path, "#EXTM3U\n#EXT-X-TARGETDURATION:2\n")
+            .await
+            .unwrap();
         assert!(playlist_ready(dir.path()).await);
     }
 }
