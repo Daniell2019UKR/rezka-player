@@ -4,28 +4,44 @@ import android.content.Context
 import android.net.Uri
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.common.util.UriUtil
 import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.TransferListener
 import androidx.media3.datasource.cache.CacheDataSource
+import androidx.media3.datasource.cache.CacheWriter
+import androidx.media3.datasource.cache.ContentMetadata
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.hls.HlsMediaSource
+import androidx.media3.exoplayer.hls.HlsManifest
 import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import java.io.File
+import java.io.IOException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
+
+internal const val MAX_AHEAD_SECONDS = 20 * 60
+internal const val MEMORY_AHEAD_SECONDS = 5 * 60
+private const val MIB = 1024L * 1024
 
 data class BufferSettings(val start: Int = 12, val ahead: Int = 120, val next: Int = 20) {
     val minimum get() = minOf(ahead, maxOf(30, start))
 }
 
 @UnstableApi
-class Playback(context: Context, api: PlayerApi, settings: BufferSettings, cache: SimpleCache) {
+class Playback(context: Context, api: PlayerApi, private val settings: BufferSettings, private val cache: SimpleCache) {
+    private val cacheDir = context.cacheDir
     private val bandwidth = DefaultBandwidthMeter.Builder(context).build()
     private val http = DefaultHttpDataSource.Factory()
         .setDefaultRequestProperties(api.headers)
@@ -43,8 +59,13 @@ class Playback(context: Context, api: PlayerApi, settings: BufferSettings, cache
         .setBandwidthMeter(bandwidth)
         .setLoadControl(
             DefaultLoadControl.Builder()
-                .setBufferDurationsMs(settings.minimum * 1000, settings.ahead * 1000, minOf(settings.start, 5) * 1000, settings.start * 1000)
-                .setTargetBufferBytes(128 * 1024 * 1024)
+                .setBufferDurationsMs(
+                    settings.minimum * 1000,
+                    minOf(settings.ahead, MEMORY_AHEAD_SECONDS) * 1000,
+                    minOf(settings.start, 5) * 1000,
+                    settings.start * 1000
+                )
+                .setTargetBufferBytes((128 * MIB).toInt())
                 .build()
         )
         .build()
@@ -64,13 +85,69 @@ class Playback(context: Context, api: PlayerApi, settings: BufferSettings, cache
         } else settings.start
     }
 
+    suspend fun fillDiskBuffer(onBuffered: (Int) -> Unit) {
+        while (true) {
+            val manifest = player.currentManifest as? HlsManifest
+            if (manifest == null || player.playbackState != Player.STATE_READY) {
+                onBuffered(0)
+                delay(1000)
+                continue
+            }
+            val item = player.currentMediaItem
+            val positionUs = player.currentPosition * 1000
+            val loadedUs = player.bufferedPosition * 1000
+            val targetUs = positionUs + settings.ahead * 1_000_000L
+            val playlist = manifest.mediaPlaylist
+            val (cachedUs, wroteSegment) = withContext(Dispatchers.IO) {
+                var endUs = loadedUs
+                var heldBytes = 0L
+                for (segment in playlist.segments) {
+                    currentCoroutineContext().ensureActive()
+                    val start = segment.relativeStartTimeUs
+                    val end = start + segment.durationUs
+                    if (end <= positionUs) continue
+                    if (start >= targetUs) break
+                    val uri = UriUtil.resolveToUri(playlist.baseUri, segment.url)
+                    val key = uri.toString()
+                    val offset = segment.byteRangeOffset
+                    val length = if (segment.byteRangeLength == C.LENGTH_UNSET.toLong()) {
+                        ContentMetadata.getContentLength(cache.getContentMetadata(key)) - offset
+                    } else segment.byteRangeLength
+                    if (length > 0 && cache.isCached(key, offset, length)) {
+                        heldBytes += length
+                        endUs = maxOf(endUs, end)
+                        continue
+                    }
+                    if (end <= loadedUs) continue
+                    if (loadedUs - positionUs < maxOf(10, settings.start) * 1_000_000L ||
+                        heldBytes >= cacheLimit(cacheDir) * 3 / 4 || cacheDir.usableSpace < 512 * MIB
+                    ) break
+
+                    val spec = DataSpec.Builder().setUri(uri).setPosition(offset)
+                        .setLength(segment.byteRangeLength).build()
+                    try {
+                        CacheWriter(media.createDataSource(), spec, null, null).cache()
+                        return@withContext (end - positionUs) to true
+                    } catch (_: IOException) {
+                        break
+                    }
+                }
+                (endUs - positionUs) to false
+            }
+            if (item == player.currentMediaItem) onBuffered((cachedUs / 1_000_000).toInt().coerceAtLeast(0))
+            if (!wroteSegment) delay(1000)
+        }
+    }
+
     companion object {
         private var disk: SimpleCache? = null
+
+        private fun cacheLimit(directory: File) = (directory.totalSpace / 20).coerceIn(512 * MIB, 4096 * MIB)
 
         @Synchronized
         fun cache(context: Context): SimpleCache = disk ?: SimpleCache(
             File(context.cacheDir, "rezka-stream"),
-            LeastRecentlyUsedCacheEvictor(512L * 1024 * 1024),
+            LeastRecentlyUsedCacheEvictor(cacheLimit(context.cacheDir)),
             StandaloneDatabaseProvider(context.applicationContext)
         ).also { disk = it }
     }

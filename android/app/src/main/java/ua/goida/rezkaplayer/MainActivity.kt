@@ -281,7 +281,7 @@ private fun App(prefs: SharedPreferences, shared: String, foreground: Boolean) {
                                     Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                         Text("Буфер в дороге", style = MaterialTheme.typography.titleLarge)
                                         BufferSlider("Перед стартом", settings.start, 3..30) { settings = settings.copy(start = it) }
-                                        BufferSlider("Запас вперёд", settings.ahead, 30..300) { settings = settings.copy(ahead = it) }
+                                        BufferSlider("Запас вперёд", settings.ahead, 30..MAX_AHEAD_SECONDS) { settings = settings.copy(ahead = it) }
                                         BufferSlider("Следующая серия", settings.next, 0..60) { settings = settings.copy(next = it) }
                                     }
                                 }
@@ -449,9 +449,18 @@ private fun ChoiceRow(title: String, details: String, poster: String? = null, ac
 
 @Composable
 private fun BufferSlider(label: String, value: Int, range: IntRange, update: (Int) -> Unit) {
+    val duration = when {
+        value < 60 -> "$value с"
+        value % 60 == 0 -> "${value / 60} мин"
+        else -> "${value / 60} мин ${value % 60} с"
+    }
     Column {
-        Text("$label · $value с")
-        Slider(value.toFloat(), { update(it.toInt()) }, valueRange = range.first.toFloat()..range.last.toFloat())
+        Text("$label · $duration")
+        Slider(
+            value.toFloat(), { update(kotlin.math.round(it).toInt()) },
+            valueRange = range.first.toFloat()..range.last.toFloat(),
+            steps = if (range.last == MAX_AHEAD_SECONDS) (range.last - range.first) / 30 - 1 else 0
+        )
     }
 }
 
@@ -519,6 +528,8 @@ private fun WatchScreen(
     var nextStatus by remember(target) { mutableStateOf("") }
     var error by remember(target) { mutableStateOf("") }
     var buffered by remember(target) { mutableIntStateOf(0) }
+    var diskBuffered by remember(player) { mutableIntStateOf(0) }
+    val availableBuffer = maxOf(buffered, diskBuffered)
     var started by remember(target) { mutableStateOf(false) }
     var initialTarget by remember(target) { mutableIntStateOf(settings.start) }
     var ready by remember(target) { mutableStateOf(false) }
@@ -557,6 +568,7 @@ private fun WatchScreen(
         val listener = object : Player.Listener {
             override fun onMediaItemTransition(mediaItem: androidx.media3.common.MediaItem?, reason: Int) {
                 queued[player.currentMediaItemIndex]?.let { current = it }
+                diskBuffered = 0
                 updateDuration()
             }
             override fun onTimelineChanged(timeline: androidx.media3.common.Timeline, reason: Int) {
@@ -655,6 +667,12 @@ private fun WatchScreen(
         }
     }
 
+    LaunchedEffect(player, started, foreground) {
+        if (started && foreground && settings.ahead > MEMORY_AHEAD_SECONDS) {
+            playback.fillDiskBuffer { diskBuffered = it }
+        }
+    }
+
     val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     val retry: () -> Unit = {
         error = ""
@@ -712,7 +730,7 @@ private fun WatchScreen(
                     shape = MaterialTheme.shapes.medium
                 ) {
                     Text(
-                        if (buffered == 0) status else "$status · $buffered с",
+                        if (availableBuffer == 0) status else "$status · ${formatDuration(availableBuffer * 1000L)}",
                         modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp)
                     )
                 }
@@ -731,11 +749,11 @@ private fun WatchScreen(
             }
         }
         if (!fullscreen) {
-            Text(if (buffered == 0) status else "В буфере $buffered с", style = MaterialTheme.typography.titleMedium)
-            if (status.isNotEmpty() || buffered > 0) {
+            Text(if (availableBuffer == 0) status else "В буфере ${formatDuration(availableBuffer * 1000L)}", style = MaterialTheme.typography.titleMedium)
+            if (status.isNotEmpty() || availableBuffer > 0) {
                 val bufferTarget = if (started) settings.ahead else initialTarget
-                if (buffered == 0 && !ready) LinearWavyProgressIndicator(Modifier.fillMaxWidth())
-                else LinearWavyProgressIndicator({ (buffered.toFloat() / bufferTarget).coerceIn(0f, 1f) }, Modifier.fillMaxWidth())
+                if (availableBuffer == 0 && !ready) LinearWavyProgressIndicator(Modifier.fillMaxWidth())
+                else LinearWavyProgressIndicator({ (availableBuffer.toFloat() / bufferTarget).coerceIn(0f, 1f) }, Modifier.fillMaxWidth())
             }
             if (nextStatus.isNotEmpty()) Text(nextStatus, color = MaterialTheme.colorScheme.onSurfaceVariant)
             if (error.isNotEmpty()) {
