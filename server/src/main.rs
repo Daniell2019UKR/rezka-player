@@ -446,7 +446,14 @@ async fn cache_size(path: &Path) -> Result<u64> {
     let mut total = 0;
     let mut entries = fs::read_dir(path).await?;
     while let Some(entry) = entries.next_entry().await? {
-        total += entry.metadata().await?.len();
+        if entry.path().extension().is_some_and(|extension| extension == "tmp") {
+            continue;
+        }
+        match entry.metadata().await {
+            Ok(metadata) => total += metadata.len(),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error.into()),
+        }
     }
     Ok(total)
 }
@@ -625,5 +632,17 @@ mod tests {
             .await
             .unwrap();
         assert!(playlist_ready(dir.path()).await);
+    }
+
+    #[tokio::test]
+    async fn cache_size_reads_only_published_files() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("segment-0000000.m4s"), b"done")
+            .await
+            .unwrap();
+        fs::write(dir.path().join("segment-0000001.m4s.tmp"), b"still writing")
+            .await
+            .unwrap();
+        assert_eq!(cache_size(dir.path()).await.unwrap(), 4);
     }
 }
