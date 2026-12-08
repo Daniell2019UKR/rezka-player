@@ -2,6 +2,7 @@ package ua.goida.rezkaplayer
 
 import android.content.Intent
 import android.content.SharedPreferences
+import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.os.Bundle
 import android.os.SystemClock
@@ -27,6 +28,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
@@ -103,6 +107,7 @@ private fun App(prefs: SharedPreferences, shared: String, foreground: Boolean) {
     var selection by remember { mutableStateOf<Selection?>(null) }
     var qualities by remember { mutableStateOf<List<String>>(emptyList()) }
     var watch by remember { mutableStateOf<WatchTarget?>(null) }
+    var fullscreen by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var notice by remember { mutableStateOf("") }
     var operation by remember { mutableStateOf<Job?>(null) }
@@ -127,6 +132,7 @@ private fun App(prefs: SharedPreferences, shared: String, foreground: Boolean) {
 
     fun changePage(target: String) {
         operation?.cancel()
+        fullscreen = false
         watch = null
         notice = ""
         page = target
@@ -158,6 +164,7 @@ private fun App(prefs: SharedPreferences, shared: String, foreground: Boolean) {
 
     BackHandler(watch != null || movie != null || page != "rezka") {
         when {
+            fullscreen -> fullscreen = false
             watch != null -> watch = null
             page != "rezka" -> changePage("rezka")
             choiceIsOpen(pickedDub, selection) -> {
@@ -196,9 +203,9 @@ private fun App(prefs: SharedPreferences, shared: String, foreground: Boolean) {
         }
     ) { insets ->
         val active = watch
-        Box(Modifier.fillMaxSize().padding(insets), contentAlignment = Alignment.TopCenter) {
+        Box(Modifier.fillMaxSize().then(if (fullscreen) Modifier else Modifier.padding(insets)), contentAlignment = Alignment.TopCenter) {
             if (active != null) {
-                WatchScreen(active, api, settings, foreground) { watch = null }
+                WatchScreen(active, api, settings, foreground, fullscreen, { fullscreen = it }) { watch = null }
                 return@Box
             }
             LazyColumn(
@@ -370,8 +377,17 @@ private fun BufferSlider(label: String, value: Int, range: IntRange, update: (In
 
 @androidx.annotation.OptIn(UnstableApi::class)
 @Composable
-private fun WatchScreen(target: WatchTarget, api: PlayerApi, settings: BufferSettings, foreground: Boolean, close: () -> Unit) {
+private fun WatchScreen(
+    target: WatchTarget,
+    api: PlayerApi,
+    settings: BufferSettings,
+    foreground: Boolean,
+    fullscreen: Boolean,
+    setFullscreen: (Boolean) -> Unit,
+    close: () -> Unit
+) {
     val context = LocalContext.current
+    val activity = context as? ComponentActivity
     val first = (target as? WatchTarget.Rezka)?.selection
     val title = first?.movie?.title ?: "YouTube"
     val playback = remember(target, api, settings) {
@@ -391,8 +407,24 @@ private fun WatchScreen(target: WatchTarget, api: PlayerApi, settings: BufferSet
     var networkFailure by remember(target) { mutableStateOf(false) }
     val queued = remember(target) { mutableMapOf<Int, Selection>() }
 
+    DisposableEffect(activity, fullscreen) {
+        if (!fullscreen || activity == null) return@DisposableEffect onDispose {}
+        val initialOrientation = activity.requestedOrientation
+        val window = activity.window
+        val controller = WindowCompat.getInsetsController(window, window.decorView)
+        val initialBehavior = controller.systemBarsBehavior
+        controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        controller.hide(WindowInsetsCompat.Type.systemBars())
+        activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        onDispose {
+            activity.requestedOrientation = initialOrientation
+            controller.systemBarsBehavior = initialBehavior
+            controller.show(WindowInsetsCompat.Type.systemBars())
+        }
+    }
+
     DisposableEffect(player) {
-        val window = (context as? ComponentActivity)?.window
+        val window = activity?.window
         window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         val listener = object : Player.Listener {
             override fun onMediaItemTransition(mediaItem: androidx.media3.common.MediaItem?, reason: Int) {
@@ -490,36 +522,71 @@ private fun WatchScreen(target: WatchTarget, api: PlayerApi, settings: BufferSet
     }
 
     val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+    val retry: () -> Unit = {
+        error = ""
+        networkFailure = false
+        attempt++
+    }
     Column(
-        Modifier.widthIn(max = 920.dp).fillMaxSize().padding(horizontal = 16.dp),
+        if (fullscreen) Modifier.fillMaxSize()
+        else Modifier.widthIn(max = 920.dp).fillMaxSize().padding(horizontal = 16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        if (landscape) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+        if (!fullscreen) {
+            if (landscape) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(close) { Text("Назад") }
+                    Text(title, style = MaterialTheme.typography.titleMedium, maxLines = 1)
+                }
+            } else {
                 TextButton(close) { Text("Назад") }
-                Text(title, style = MaterialTheme.typography.titleMedium, maxLines = 1)
+                Text(title, style = MaterialTheme.typography.headlineMedium)
             }
-        } else {
-            TextButton(close) { Text("Назад") }
-            Text(title, style = MaterialTheme.typography.headlineMedium)
+            current?.let { item ->
+                Text(listOfNotNull(item.episode?.toString(), item.quality).joinToString(" · "), color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
         }
-        current?.let { item ->
-            Text(listOfNotNull(item.episode?.toString(), item.quality).joinToString(" · "), color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Box(
+            Modifier.fillMaxWidth().then(
+                if (fullscreen || landscape) Modifier.weight(1f) else Modifier.aspectRatio(16f / 9f)
+            )
+        ) {
+            AndroidView(
+                factory = {
+                    PlayerView(it).apply {
+                        this.player = player
+                        setEnableComposeSurfaceSyncWorkaround(true)
+                        setFullscreenButtonClickListener { setFullscreen(it) }
+                    }
+                },
+                update = { it.setFullscreenButtonState(fullscreen) },
+                modifier = Modifier.matchParentSize()
+            )
+            if (fullscreen && error.isNotEmpty()) {
+                Surface(
+                    modifier = Modifier.align(Alignment.TopCenter).padding(16.dp),
+                    shape = MaterialTheme.shapes.medium,
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh
+                ) {
+                    Row(Modifier.padding(start = 16.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(error, color = MaterialTheme.colorScheme.error)
+                        TextButton(retry) { Text("Повторить") }
+                    }
+                }
+            }
         }
-        AndroidView(
-            factory = { PlayerView(it).apply { this.player = player; controllerAutoShow = true } },
-            modifier = Modifier.fillMaxWidth().then(if (landscape) Modifier.weight(1f) else Modifier.aspectRatio(16f / 9f))
-        )
-        Text(if (buffered == 0) status else "В буфере $buffered с", style = MaterialTheme.typography.titleMedium)
-        if (status.isNotEmpty() || buffered > 0) {
-            val target = if (started) settings.ahead else initialTarget
-            if (buffered == 0 && !ready) LinearWavyProgressIndicator(Modifier.fillMaxWidth())
-            else LinearWavyProgressIndicator({ (buffered.toFloat() / target).coerceIn(0f, 1f) }, Modifier.fillMaxWidth())
-        }
-        if (nextStatus.isNotEmpty()) Text(nextStatus, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        if (error.isNotEmpty()) {
-            Text(error, color = MaterialTheme.colorScheme.error)
-            TextButton({ error = ""; networkFailure = false; attempt++ }) { Text("Повторить") }
+        if (!fullscreen) {
+            Text(if (buffered == 0) status else "В буфере $buffered с", style = MaterialTheme.typography.titleMedium)
+            if (status.isNotEmpty() || buffered > 0) {
+                val bufferTarget = if (started) settings.ahead else initialTarget
+                if (buffered == 0 && !ready) LinearWavyProgressIndicator(Modifier.fillMaxWidth())
+                else LinearWavyProgressIndicator({ (buffered.toFloat() / bufferTarget).coerceIn(0f, 1f) }, Modifier.fillMaxWidth())
+            }
+            if (nextStatus.isNotEmpty()) Text(nextStatus, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (error.isNotEmpty()) {
+                Text(error, color = MaterialTheme.colorScheme.error)
+                TextButton(retry) { Text("Повторить") }
+            }
         }
     }
 }
