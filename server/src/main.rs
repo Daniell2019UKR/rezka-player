@@ -162,7 +162,7 @@ async fn main() -> Result<()> {
         cache_limit,
         item_limit,
         jobs: Mutex::new(jobs),
-        ingest: Semaphore::new(2),
+        ingest: Semaphore::new(1),
         catalog: Mutex::default(),
         playback: Mutex::default(),
     });
@@ -559,17 +559,26 @@ async fn media_file(
     if !valid_id(&id) || !valid_file(&file) {
         return StatusCode::NOT_FOUND.into_response();
     }
-    {
+    let phase = {
         let mut jobs = app.jobs.lock().await;
         let Some(job) = jobs.get_mut(&id) else {
             return StatusCode::NOT_FOUND.into_response();
         };
         job.used = Instant::now();
-    }
+        job.phase
+    };
     let path = app.root.join(id).join(&file);
     if file == "index.m3u8" {
+        if phase == Phase::Failed {
+            return StatusCode::BAD_GATEWAY.into_response();
+        }
         let Ok(playlist) = fs::read_to_string(path).await else {
             return StatusCode::NOT_FOUND.into_response();
+        };
+        let playlist = if phase == Phase::Complete {
+            playlist
+        } else {
+            playlist.replace("#EXT-X-ENDLIST\n", "")
         };
         let playlist = playlist.replacen(
             "#EXTM3U\n",

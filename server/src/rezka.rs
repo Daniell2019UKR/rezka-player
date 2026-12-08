@@ -151,6 +151,8 @@ impl Rezka {
                     "1",
                     "-reconnect_on_network_error",
                     "1",
+                    "-reconnect_on_http_error",
+                    "429,5xx",
                     "-reconnect_streamed",
                     "1",
                     "-reconnect_delay_max",
