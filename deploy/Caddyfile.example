@@ -1,0 +1,19 @@
+player.example.com {
+    header {
+        >Cache-Control "private, no-store"
+        Strict-Transport-Security "max-age=31536000"
+        X-Content-Type-Options nosniff
+        -Server
+    }
+
+    @player path /api/* /media/*
+    handle @player {
+        request_body {
+            max_size 8KB
+        }
+        reverse_proxy rezka-player-api:8080
+    }
+    handle {
+        respond 404
+    }
+}

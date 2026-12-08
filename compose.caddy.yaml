@@ -1,0 +1,18 @@
+services:
+  player:
+    networks:
+      default: {}
+      player-ingress:
+        aliases:
+          - rezka-player-api
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp
+networks:
+  player-ingress:
+    name: rezka-player-ingress
+    external: true

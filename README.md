@@ -10,7 +10,7 @@ Android-плеер на Jetpack Compose с Material 3 Expressive и сервер
 
 1. Создайте доступный на запись каталог для кэша на диске с достаточным местом.
 2. Скопируйте `.env.example` в `.env`. Укажите каталог, UID/GID его владельца, разрешённые зеркала в `REZKA_MIRRORS` и случайный ключ от 32 символов. Для генерации ключа подойдёт `openssl rand -hex 32`.
-3. Запустите `docker compose up -d --build`. HTTP API слушает только loopback. Для телефона настройте HTTPS в своём обратном прокси, например через Tailscale Serve в личной сети.
+3. Запустите `docker compose up -d --build`. HTTP API слушает только loopback. Для Caddy в Docker создайте сеть `docker network create --internal rezka-player-ingress`, подключите к ней Caddy и добавьте `-f compose.caddy.yaml` после `-f compose.yaml`. Возьмите пример виртуального хоста из `deploy/Caddyfile.example`. Если используется WARP, передайте `-f compose.warp.yaml` перед файлом Caddy.
 4. В приложении введите HTTPS-адрес и ключ. Начните с поиска фильма или ссылки на карточку.
 
 Лимиты кэша задают `PLAYER_CACHE_GIB` для всего кэша и `PLAYER_ITEM_GIB` для одного видео. По умолчанию это 128 и 32 ГиБ соответственно.

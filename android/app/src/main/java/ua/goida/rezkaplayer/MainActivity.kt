@@ -86,8 +86,11 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun App(prefs: SharedPreferences, shared: String, foreground: Boolean) {
     val scope = rememberCoroutineScope()
-    var server by rememberSaveable { mutableStateOf(prefs.getString("server", "https://mac.west-bangus.ts.net:9449").orEmpty()) }
-    var token by rememberSaveable { mutableStateOf(prefs.getString("token", "").orEmpty()) }
+    var server by rememberSaveable {
+        val saved = prefs.getString("server", null)
+        mutableStateOf(if (saved == null || saved == "https://mac.west-bangus.ts.net:9449") "https://player.goida.pp.ua" else saved)
+    }
+    var token by remember { mutableStateOf(prefs.getString("token", "").orEmpty()) }
     var settings by remember { mutableStateOf(BufferSettings(prefs.getInt("start", 12), prefs.getInt("ahead", 120), prefs.getInt("next", 20))) }
     var page by rememberSaveable { mutableStateOf(if (token.isEmpty()) "settings" else "rezka") }
     var query by rememberSaveable { mutableStateOf("") }
