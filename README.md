@@ -24,3 +24,5 @@ Android-плеер на Jetpack Compose с Material 3 Expressive и сервер
 - Android SDK 37, Java 17 и Gradle 9.3.1. Выполните `gradle -p android :app:assembleDebug`.
 - Серверные тесты запускаются командой `cargo test --locked --manifest-path server/Cargo.toml`.
 - GitHub Actions собирает отладочный APK.
+
+Тот же APK запускается на Android TV и Google TV с Android 8.0 или новее. На телевизоре стрелки пульта перемещают фокус между боковым меню и содержимым, центральная кнопка открывает выбранный пункт. При просмотре стрелки показывают панель плеера, а кнопка «Назад» возвращает к каталогу.

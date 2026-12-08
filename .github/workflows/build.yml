@@ -7,6 +7,10 @@ on:
         description: Verify the APK on an Android emulator
         type: boolean
         default: false
+      television:
+        description: Verify D-pad navigation on Android TV
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -31,7 +35,7 @@ jobs:
           name: rezka-player-android
           path: android/app/build/outputs/apk/debug/app-debug.apk
       - name: Enable emulator acceleration
-        if: inputs.emulator
+        if: inputs.emulator || inputs.television
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
@@ -79,6 +83,19 @@ jobs:
             rezka-settings.png
             rezka-youtube.png
             rezka-fullscreen.png
+      - name: Verify Android TV navigation
+        if: inputs.television
+        uses: reactivecircus/android-emulator-runner@4c44018e59b437e86cdfc41da381398f93ed8808
+        with:
+          api-level: 36
+          arch: x86_64
+          target: android-tv
+          script: bash android/test-tv.sh android/app/build/outputs/apk/debug/app-debug.apk
+      - uses: actions/upload-artifact@v4
+        if: inputs.television
+        with:
+          name: rezka-player-tv
+          path: rezka-tv-*.png
   server:
     runs-on: ubuntu-latest
     steps:

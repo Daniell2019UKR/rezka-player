@@ -13,6 +13,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -24,7 +25,11 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -70,7 +75,11 @@ class MainActivity : ComponentActivity() {
                 onSurface = Color(0xFFE2EEE8), onSurfaceVariant = Color(0xFFBDD0C5),
             )
             MaterialExpressiveTheme(colorScheme = colors) {
-                App(prefs, shared, foreground)
+                val television = LocalConfiguration.current.uiMode and Configuration.UI_MODE_TYPE_MASK ==
+                    Configuration.UI_MODE_TYPE_TELEVISION
+                CompositionLocalProvider(LocalTelevision provides television) {
+                    App(prefs, shared, foreground)
+                }
             }
         }
     }
@@ -93,7 +102,9 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun App(prefs: SharedPreferences, shared: String, foreground: Boolean) {
+    val television = LocalTelevision.current
     val scope = rememberCoroutineScope()
+    val tvContent = remember { FocusRequester() }
     var server by rememberSaveable {
         val saved = prefs.getString("server", null)
         mutableStateOf(if (saved == null || saved == "https://mac.west-bangus.ts.net:9449") "https://player.goida.pp.ua" else saved)
@@ -214,9 +225,9 @@ private fun App(prefs: SharedPreferences, shared: String, foreground: Boolean) {
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         bottomBar = {
-            if (watch == null) {
+            if (watch == null && !television) {
                 NavigationBar(containerColor = MaterialTheme.colorScheme.surfaceContainer) {
-                    listOf("rezka" to "Резка", "youtube" to "YouTube", "settings" to "Настройки").forEach { (key, label) ->
+                    destinations.forEach { (key, label) ->
                         NavigationBarItem(
                             selected = page == key,
                             onClick = { changePage(key) },
@@ -229,153 +240,163 @@ private fun App(prefs: SharedPreferences, shared: String, foreground: Boolean) {
         }
     ) { insets ->
         val active = watch
-        Box(Modifier.fillMaxSize().then(if (fullscreen) Modifier else Modifier.padding(insets)), contentAlignment = Alignment.TopCenter) {
+        Box(Modifier.fillMaxSize().then(if (fullscreen || television) Modifier else Modifier.padding(insets)), contentAlignment = Alignment.TopCenter) {
             if (active != null) {
-                WatchScreen(active, api, settings, foreground, fullscreen, { fullscreen = it }) { watch = null }
+                WatchScreen(active, api, settings, foreground, fullscreen || television, { fullscreen = it }) { watch = null }
                 return@Box
             }
-            LazyColumn(
-                Modifier.widthIn(max = 640.dp).fillMaxWidth(),
-                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 18.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+            Row(
+                Modifier.fillMaxSize().then(
+                    if (television) Modifier.padding(horizontal = 32.dp, vertical = 24.dp) else Modifier
+                ),
+                horizontalArrangement = if (television) Arrangement.spacedBy(30.dp) else Arrangement.Center
             ) {
-                item {
-                    Text(
-                        when (page) { "youtube" -> "YouTube"; "settings" -> "Настройки"; else -> movie?.title ?: "Резка" },
-                        style = MaterialTheme.typography.displaySmall
-                    )
-                }
-                when (page) {
-                    "settings" -> {
-                        item {
-                            OutlinedTextField(server, { server = it }, label = { Text("Адрес сервера") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                        }
-                        item {
-                            OutlinedTextField(token, { token = it }, label = { Text("Ключ доступа") }, visualTransformation = PasswordVisualTransformation(), singleLine = true, modifier = Modifier.fillMaxWidth())
-                        }
-                        item {
-                            Surface(shape = RoundedCornerShape(28.dp), color = MaterialTheme.colorScheme.surfaceContainer) {
-                                Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    Text("Буфер в дороге", style = MaterialTheme.typography.titleLarge)
-                                    BufferSlider("Перед стартом", settings.start, 3..30) { settings = settings.copy(start = it) }
-                                    BufferSlider("Запас вперёд", settings.ahead, 30..300) { settings = settings.copy(ahead = it) }
-                                    BufferSlider("Следующая серия", settings.next, 0..60) { settings = settings.copy(next = it) }
-                                }
-                            }
-                        }
-                        item {
-                            BigButton("Сохранить настройки", server.startsWith("https://") && token.trim().length >= 32) {
-                                prefs.edit().putString("server", server.trim()).putString("token", token.trim())
-                                    .putInt("start", settings.start).putInt("ahead", settings.ahead).putInt("next", settings.next).apply()
-                                changePage("rezka")
-                            }
-                        }
+                if (television) TvNavigation(page, tvContent, ::changePage)
+                LazyColumn(
+                    if (television) Modifier.weight(1f).fillMaxHeight().focusRequester(tvContent).focusRestorer()
+                    else Modifier.widthIn(max = 640.dp).fillMaxWidth(),
+                    contentPadding = if (television) PaddingValues(top = 8.dp, bottom = 20.dp, start = 4.dp, end = 20.dp)
+                    else PaddingValues(horizontal = 20.dp, vertical = 18.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    item {
+                        Text(
+                            when (page) { "youtube" -> "YouTube"; "settings" -> "Настройки"; else -> movie?.title ?: "Резка" },
+                            style = MaterialTheme.typography.displaySmall
+                        )
                     }
-                    "youtube" -> {
-                        val directLink = youtubeId(youtube) != null || "://" in youtube
-                        item {
-                            OutlinedTextField(
-                                youtube,
-                                { youtube = it; youtubeResults = emptyList(); notice = "" },
-                                label = { Text("Название или ссылка YouTube") },
-                                singleLine = true,
-                                keyboardOptions = KeyboardOptions(imeAction = if (directLink) ImeAction.Go else ImeAction.Search),
-                                keyboardActions = KeyboardActions(onSearch = { submitYouTube() }, onGo = { submitYouTube() }),
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                        }
-                        item {
-                            BigButton(
-                                if (directLink) "Смотреть через сервер" else "Найти видео",
-                                youtube.isNotBlank() && token.isNotBlank() && !busy,
-                                ::submitYouTube
-                            )
-                        }
-                        if (token.isBlank()) item {
-                            TextButton({ changePage("settings") }) { Text("Подключить сервер") }
-                        }
-                        items(youtubeResults) { video ->
-                            ChoiceRow(video.title, video.details) {
-                                watch = WatchTarget.YouTube(video.id, video.title)
-                            }
-                        }
-                    }
-                    else -> {
-                        if (movie == null) {
+                    when (page) {
+                        "settings" -> {
                             item {
-                                OutlinedTextField(query, { query = it }, label = { Text("Название или ссылка на Резку") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                                OutlinedTextField(server, { server = it }, label = { Text("Адрес сервера") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                             }
                             item {
-                                BigButton("Найти видео", query.isNotBlank() && !busy && token.isNotBlank()) {
-                                    run {
-                                        movies = api.search(query)
-                                        if (movies.isEmpty()) notice = "По этому запросу ничего не найдено"
+                                OutlinedTextField(token, { token = it }, label = { Text("Ключ доступа") }, visualTransformation = PasswordVisualTransformation(), singleLine = true, modifier = Modifier.fillMaxWidth())
+                            }
+                            item {
+                                Surface(shape = RoundedCornerShape(28.dp), color = MaterialTheme.colorScheme.surfaceContainer) {
+                                    Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        Text("Буфер в дороге", style = MaterialTheme.typography.titleLarge)
+                                        BufferSlider("Перед стартом", settings.start, 3..30) { settings = settings.copy(start = it) }
+                                        BufferSlider("Запас вперёд", settings.ahead, 30..300) { settings = settings.copy(ahead = it) }
+                                        BufferSlider("Следующая серия", settings.next, 0..60) { settings = settings.copy(next = it) }
                                     }
                                 }
+                            }
+                            item {
+                                BigButton("Сохранить настройки", server.startsWith("https://") && token.trim().length >= 32) {
+                                    prefs.edit().putString("server", server.trim()).putString("token", token.trim())
+                                        .putInt("start", settings.start).putInt("ahead", settings.ahead).putInt("next", settings.next).apply()
+                                    changePage("rezka")
+                                }
+                            }
+                        }
+                        "youtube" -> {
+                            val directLink = youtubeId(youtube) != null || "://" in youtube
+                            item {
+                                OutlinedTextField(
+                                    youtube,
+                                    { youtube = it; youtubeResults = emptyList(); notice = "" },
+                                    label = { Text("Название или ссылка YouTube") },
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(imeAction = if (directLink) ImeAction.Go else ImeAction.Search),
+                                    keyboardActions = KeyboardActions(onSearch = { submitYouTube() }, onGo = { submitYouTube() }),
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                            item {
+                                BigButton(
+                                    if (directLink) "Смотреть через сервер" else "Найти видео",
+                                    youtube.isNotBlank() && token.isNotBlank() && !busy,
+                                    ::submitYouTube
+                                )
                             }
                             if (token.isBlank()) item {
                                 TextButton({ changePage("settings") }) { Text("Подключить сервер") }
                             }
-                            items(movies) { found ->
-                                ChoiceRow(found.title, found.details) {
-                                    movie = found
-                                    dubs = emptyList()
-                                    selection = null
-                                    pickedDub = null
-                                    run {
-                                        dubs = api.dubs(found)
-                                        if (dubs.isEmpty()) notice = "Озвучки не найдены"
-                                    }
+                            items(youtubeResults) { video ->
+                                ChoiceRow(video.title, video.details) {
+                                    watch = WatchTarget.YouTube(video.id, video.title)
                                 }
                             }
-                        } else {
-                            item {
-                                TextButton(onClick = {
-                                    operation?.cancel()
-                                    if (selection != null && pickedDub?.episodes?.isNotEmpty() == true) {
-                                        selection = null
-                                    } else if (pickedDub != null || selection != null) {
-                                        selection = null
-                                        pickedDub = null
-                                    } else movie = null
-                                    notice = ""
-                                }) { Text("Назад") }
-                            }
-                            val item = selection
-                            val dub = pickedDub
-                            when {
-                                item != null -> {
-                                    item { Text(item.episode?.toString() ?: "Качество видео", style = MaterialTheme.typography.titleLarge) }
-                                    items(qualities) { quality ->
-                                        ChoiceRow(quality, "") { watch = WatchTarget.Rezka(item.copy(quality = quality)) }
-                                    }
-                                    if (!busy && qualities.isEmpty()) item {
-                                        TextButton(onClick = { choose(item.dub, item.episode) }) { Text("Повторить запрос") }
-                                    }
+                        }
+                        else -> {
+                            if (movie == null) {
+                                item {
+                                    OutlinedTextField(query, { query = it }, label = { Text("Название или ссылка на Резку") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                                 }
-                                dub != null -> {
-                                    item { Text(dub.name, style = MaterialTheme.typography.titleLarge) }
-                                    items(dub.episodes) { episode -> ChoiceRow(episode.toString(), "") { choose(dub, episode) } }
-                                }
-                                else -> {
-                                    item { Text("Озвучка", style = MaterialTheme.typography.titleLarge) }
-                                    items(dubs) { voice ->
-                                        ChoiceRow(voice.name, "") {
-                                            pickedDub = voice
-                                            if (voice.episodes.isEmpty()) choose(voice, null)
+                                item {
+                                    BigButton("Найти видео", query.isNotBlank() && !busy && token.isNotBlank()) {
+                                        run {
+                                            movies = api.search(query)
+                                            if (movies.isEmpty()) notice = "По этому запросу ничего не найдено"
                                         }
                                     }
-                                    if (!busy && dubs.isEmpty()) item {
-                                        TextButton(onClick = { run { movie?.let { dubs = api.dubs(it) } } }) { Text("Повторить запрос") }
+                                }
+                                if (token.isBlank()) item {
+                                    TextButton({ changePage("settings") }) { Text("Подключить сервер") }
+                                }
+                                items(movies) { found ->
+                                    ChoiceRow(found.title, found.details) {
+                                        movie = found
+                                        dubs = emptyList()
+                                        selection = null
+                                        pickedDub = null
+                                        run {
+                                            dubs = api.dubs(found)
+                                            if (dubs.isEmpty()) notice = "Озвучки не найдены"
+                                        }
+                                    }
+                                }
+                            } else {
+                                item {
+                                    TextButton(onClick = {
+                                        operation?.cancel()
+                                        if (selection != null && pickedDub?.episodes?.isNotEmpty() == true) {
+                                            selection = null
+                                        } else if (pickedDub != null || selection != null) {
+                                            selection = null
+                                            pickedDub = null
+                                        } else movie = null
+                                        notice = ""
+                                    }) { Text("Назад") }
+                                }
+                                val item = selection
+                                val dub = pickedDub
+                                when {
+                                    item != null -> {
+                                        item { Text(item.episode?.toString() ?: "Качество видео", style = MaterialTheme.typography.titleLarge) }
+                                        items(qualities) { quality ->
+                                            ChoiceRow(quality, "") { watch = WatchTarget.Rezka(item.copy(quality = quality)) }
+                                        }
+                                        if (!busy && qualities.isEmpty()) item {
+                                            TextButton(onClick = { choose(item.dub, item.episode) }) { Text("Повторить запрос") }
+                                        }
+                                    }
+                                    dub != null -> {
+                                        item { Text(dub.name, style = MaterialTheme.typography.titleLarge) }
+                                        items(dub.episodes) { episode -> ChoiceRow(episode.toString(), "") { choose(dub, episode) } }
+                                    }
+                                    else -> {
+                                        item { Text("Озвучка", style = MaterialTheme.typography.titleLarge) }
+                                        items(dubs) { voice ->
+                                            ChoiceRow(voice.name, "") {
+                                                pickedDub = voice
+                                                if (voice.episodes.isEmpty()) choose(voice, null)
+                                            }
+                                        }
+                                        if (!busy && dubs.isEmpty()) item {
+                                            TextButton(onClick = { run { movie?.let { dubs = api.dubs(it) } } }) { Text("Повторить запрос") }
+                                        }
                                     }
                                 }
                             }
                         }
                     }
-                }
-                item {
-                    AnimatedVisibility(busy) { LinearWavyProgressIndicator(Modifier.fillMaxWidth()) }
-                    if (notice.isNotEmpty()) Text(notice, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    item {
+                        AnimatedVisibility(busy) { LinearWavyProgressIndicator(Modifier.fillMaxWidth()) }
+                        if (notice.isNotEmpty()) Text(notice, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                 }
             }
         }
@@ -386,15 +407,28 @@ private fun choiceIsOpen(dub: Dub?, selection: Selection?) = dub != null || sele
 
 @Composable
 private fun BigButton(label: String, enabled: Boolean, action: () -> Unit) {
-    Button(action, enabled = enabled, modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp)) {
+    val television = LocalTelevision.current
+    Button(
+        action,
+        enabled = enabled,
+        modifier = Modifier.fillMaxWidth().heightIn(min = if (television) 60.dp else 54.dp)
+            .tvFocus(MaterialTheme.shapes.extraLarge)
+    ) {
         Text(label, style = MaterialTheme.typography.titleMedium)
     }
 }
 
 @Composable
 private fun ChoiceRow(title: String, details: String, action: () -> Unit) {
-    Surface(onClick = action, color = MaterialTheme.colorScheme.surfaceContainer, shape = RoundedCornerShape(22.dp)) {
-        Row(Modifier.fillMaxWidth().heightIn(min = 54.dp).padding(15.dp), verticalAlignment = Alignment.CenterVertically) {
+    val television = LocalTelevision.current
+    val shape = RoundedCornerShape(22.dp)
+    Surface(
+        onClick = action,
+        modifier = Modifier.tvFocus(shape),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        shape = shape
+    ) {
+        Row(Modifier.fillMaxWidth().heightIn(min = if (television) 60.dp else 54.dp).padding(15.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(title, style = MaterialTheme.typography.titleMedium)
                 if (details.isNotBlank()) Text(details, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -424,6 +458,7 @@ private fun WatchScreen(
     close: () -> Unit
 ) {
     val context = LocalContext.current
+    val television = LocalTelevision.current
     val activity = context as? ComponentActivity
     val first = (target as? WatchTarget.Rezka)?.selection
     val title = when (target) {
@@ -434,6 +469,17 @@ private fun WatchScreen(
         Playback(context, api, settings, Playback.cache(context))
     }
     val player = playback.player
+    val tvPlayerFocus = remember { FocusRequester() }
+    val playerView = remember(context, player) {
+        PlayerView(context).apply {
+            this.player = player
+            setEnableComposeSurfaceSyncWorkaround(true)
+            if (!television) setFullscreenButtonClickListener { setFullscreen(it) }
+        }
+    }
+    LaunchedEffect(television, playerView) {
+        if (television) tvPlayerFocus.requestFocus()
+    }
     var current by remember(target) { mutableStateOf(first) }
     var status by remember(target) { mutableStateOf("Сервер получает видео") }
     var nextStatus by remember(target) { mutableStateOf("") }
@@ -447,7 +493,7 @@ private fun WatchScreen(
     var networkFailure by remember(target) { mutableStateOf(false) }
     val queued = remember(target) { mutableMapOf<Int, Selection>() }
 
-    DisposableEffect(activity, fullscreen) {
+    DisposableEffect(activity, fullscreen, television) {
         if (!fullscreen || activity == null) return@DisposableEffect onDispose {}
         val initialOrientation = activity.requestedOrientation
         val window = activity.window
@@ -455,9 +501,9 @@ private fun WatchScreen(
         val initialBehavior = controller.systemBarsBehavior
         controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         controller.hide(WindowInsetsCompat.Type.systemBars())
-        activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        if (!television) activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         onDispose {
-            activity.requestedOrientation = initialOrientation
+            if (!television) activity.requestedOrientation = initialOrientation
             controller.systemBarsBehavior = initialBehavior
             controller.show(WindowInsetsCompat.Type.systemBars())
         }
@@ -592,16 +638,27 @@ private fun WatchScreen(
             )
         ) {
             AndroidView(
-                factory = {
-                    PlayerView(it).apply {
-                        this.player = player
-                        setEnableComposeSurfaceSyncWorkaround(true)
-                        setFullscreenButtonClickListener { setFullscreen(it) }
-                    }
-                },
-                update = { it.setFullscreenButtonState(fullscreen) },
-                modifier = Modifier.matchParentSize()
+                factory = { playerView },
+                update = { if (!television) it.setFullscreenButtonState(fullscreen) },
+                modifier = Modifier.matchParentSize().then(
+                    if (television) Modifier.focusRequester(tvPlayerFocus).focusable().onKeyEvent {
+                        val event = it.nativeKeyEvent
+                        event.keyCode != android.view.KeyEvent.KEYCODE_BACK && playerView.dispatchKeyEvent(event)
+                    } else Modifier
+                )
             )
+            if (fullscreen && error.isEmpty() && status.isNotBlank()) {
+                Surface(
+                    modifier = Modifier.align(Alignment.TopCenter).padding(20.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    shape = MaterialTheme.shapes.medium
+                ) {
+                    Text(
+                        if (buffered == 0) status else "$status · $buffered с",
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp)
+                    )
+                }
+            }
             if (fullscreen && error.isNotEmpty()) {
                 Surface(
                     modifier = Modifier.align(Alignment.TopCenter).padding(16.dp),
