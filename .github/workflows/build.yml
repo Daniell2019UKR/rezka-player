@@ -53,11 +53,17 @@ jobs:
             adb shell uiautomator dump /sdcard/rezka-ui.xml
             adb shell cat /sdcard/rezka-ui.xml | grep -q 'Буфер в дороге'
             adb exec-out screencap -p > rezka-settings.png
+            adb shell am start -W -a android.intent.action.SEND -t text/plain --es android.intent.extra.TEXT https://youtu.be/aqz-KE-bpKQ -n ua.goida.rezkaplayer/.MainActivity
+            adb shell uiautomator dump /sdcard/rezka-youtube.xml
+            adb shell cat /sdcard/rezka-youtube.xml | grep -q 'Смотреть через сервер'
+            adb exec-out screencap -p > rezka-youtube.png
       - uses: actions/upload-artifact@v4
         if: inputs.emulator
         with:
           name: rezka-player-ui
-          path: rezka-settings.png
+          path: |
+            rezka-settings.png
+            rezka-youtube.png
   server:
     runs-on: ubuntu-latest
     steps:

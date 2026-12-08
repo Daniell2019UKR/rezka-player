@@ -373,7 +373,9 @@ async fn prepare(
 
 fn valid_youtube_id(id: &str) -> bool {
     id.len() == 11
-        && id.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
 }
 
 async fn prepare_youtube(
@@ -381,9 +383,15 @@ async fn prepare_youtube(
     Json(selection): Json<YouTubeSelection>,
 ) -> ApiResult<JobStatus> {
     if !valid_youtube_id(&selection.video_id) {
-        return Err(error(StatusCode::BAD_REQUEST, "Некорректный идентификатор YouTube"));
+        return Err(error(
+            StatusCode::BAD_REQUEST,
+            "Некорректный идентификатор YouTube",
+        ));
     }
-    let id = format!("{:x}", Sha256::digest(format!("youtube:h264-v1:{}", selection.video_id)));
+    let id = format!(
+        "{:x}",
+        Sha256::digest(format!("youtube:h264-v1:{}", selection.video_id))
+    );
     queue(app, id, Source::YouTube(selection.video_id)).await
 }
 
@@ -477,7 +485,11 @@ async fn cache_size(path: &Path) -> Result<u64> {
     let mut total = 0;
     let mut entries = fs::read_dir(path).await?;
     while let Some(entry) = entries.next_entry().await? {
-        if entry.path().extension().is_some_and(|extension| extension == "tmp") {
+        if entry
+            .path()
+            .extension()
+            .is_some_and(|extension| extension == "tmp")
+        {
             continue;
         }
         match entry.metadata().await {
@@ -505,7 +517,9 @@ fn youtube_media_url(value: &Value) -> Result<reqwest::Url> {
     let url = reqwest::Url::parse(value["url"].as_str().context("missing media URL")?)?;
     ensure!(
         url.scheme() == "https"
-            && url.host_str().is_some_and(|host| host.ends_with(".googlevideo.com"))
+            && url
+                .host_str()
+                .is_some_and(|host| host.ends_with(".googlevideo.com"))
             && url.username().is_empty()
             && url.password().is_none()
             && url.port().is_none(),
@@ -515,40 +529,80 @@ fn youtube_media_url(value: &Value) -> Result<reqwest::Url> {
 }
 
 async fn youtube_input(id: &str) -> Result<tokio::process::Command> {
-    let output = timeout(Duration::from_secs(45), tokio::process::Command::new("python3")
-        .kill_on_drop(true)
-        .args([
-            "/opt/youtube-dl", "--ignore-config", "--no-playlist", "--no-warnings",
-            "--no-cache-dir", "--socket-timeout", "8", "--dump-single-json", "-f",
-            "bestvideo[vcodec^=avc1][ext=mp4]+bestaudio[ext=m4a]/best[vcodec^=avc1][ext=mp4]",
-            "--",
-            &format!("https://www.youtube.com/watch?v={id}"),
-        ]).output()).await??;
-    ensure!(output.status.success(), "youtube-dl could not resolve the video");
+    let output = timeout(
+        Duration::from_secs(45),
+        tokio::process::Command::new("python3")
+            .kill_on_drop(true)
+            .args([
+                "/opt/youtube-dl",
+                "--ignore-config",
+                "--no-playlist",
+                "--no-warnings",
+                "--no-cache-dir",
+                "--socket-timeout",
+                "8",
+                "--dump-single-json",
+                "-f",
+                "bestvideo[vcodec^=avc1][ext=mp4]+bestaudio[ext=m4a]/best[vcodec^=avc1][ext=mp4]",
+                "--",
+                &format!("https://www.youtube.com/watch?v={id}"),
+            ])
+            .output(),
+    )
+    .await??;
+    ensure!(
+        output.status.success(),
+        "youtube-dl could not resolve the video"
+    );
     let metadata: Value = serde_json::from_slice(&output.stdout)?;
     ensure!(
         metadata["id"].as_str() == Some(id)
-            && metadata["duration"].as_f64().is_some_and(|duration| duration > 0.0)
+            && metadata["duration"]
+                .as_f64()
+                .is_some_and(|duration| duration > 0.0)
             && metadata["is_live"].as_bool() != Some(true),
         "YouTube video is not a single recorded item"
     );
-    let formats = metadata["requested_formats"].as_array().map_or_else(
-        || std::slice::from_ref(&metadata),
-        Vec::as_slice,
+    let formats = metadata["requested_formats"]
+        .as_array()
+        .map_or_else(|| std::slice::from_ref(&metadata), Vec::as_slice);
+    ensure!(
+        (1..=2).contains(&formats.len()),
+        "unexpected number of YouTube tracks"
     );
-    ensure!((1..=2).contains(&formats.len()), "unexpected number of YouTube tracks");
     let mut command = tokio::process::Command::new("ffmpeg");
-    command.kill_on_drop(true).args(["-nostdin", "-loglevel", "error", "-y"]);
+    command
+        .kill_on_drop(true)
+        .args(["-nostdin", "-loglevel", "error", "-y"]);
     for format in formats {
         let url = youtube_media_url(format)?;
         command.args([
-            "-protocol_whitelist", "https,tcp,tls",
-            "-rw_timeout", "15000000", "-reconnect", "1",
-            "-reconnect_on_network_error", "1", "-reconnect_on_http_error", "429,5xx",
-            "-reconnect_delay_max", "8", "-i", url.as_str(),
+            "-protocol_whitelist",
+            "https,tcp,tls",
+            "-rw_timeout",
+            "15000000",
+            "-reconnect",
+            "1",
+            "-reconnect_on_network_error",
+            "1",
+            "-reconnect_on_http_error",
+            "429,5xx",
+            "-reconnect_delay_max",
+            "8",
+            "-i",
+            url.as_str(),
         ]);
     }
-    command.args(["-map", "0:v:0", "-map", if formats.len() == 2 { "1:a:0" } else { "0:a:0?" }]);
+    command.args([
+        "-map",
+        "0:v:0",
+        "-map",
+        if formats.len() == 2 {
+            "1:a:0"
+        } else {
+            "0:a:0?"
+        },
+    ]);
     Ok(command)
 }
 
@@ -703,7 +757,12 @@ mod tests {
     fn youtube_accepts_only_a_video_id_and_https_cdn_streams() {
         assert!(valid_youtube_id("aqz-KE-bpKQ"));
         assert!(!valid_youtube_id("https://youtu.be/aqz-KE-bpKQ"));
-        for invalid in ["http://rr1.googlevideo.com/v", "https://googlevideo.com.example.org/v", "https://x.googlevideo.com:8443/v", "https://a@x.googlevideo.com/v"] {
+        for invalid in [
+            "http://rr1.googlevideo.com/v",
+            "https://googlevideo.com.example.org/v",
+            "https://x.googlevideo.com:8443/v",
+            "https://a@x.googlevideo.com/v",
+        ] {
             assert!(youtube_media_url(&json!({"url": invalid})).is_err());
         }
         assert!(youtube_media_url(&json!({"url": "https://rr1.googlevideo.com/v"})).is_ok());
