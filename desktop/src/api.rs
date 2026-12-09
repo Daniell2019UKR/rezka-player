@@ -1,8 +1,16 @@
 use anyhow::{Context, Result, bail, ensure};
-use reqwest::{Url, blocking::{Client, RequestBuilder}, redirect::Policy};
+use reqwest::{
+    Url,
+    blocking::{Client, RequestBuilder},
+    redirect::Policy,
+};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::json;
-use std::{collections::BTreeMap, thread, time::{Duration, Instant}};
+use std::{
+    collections::BTreeMap,
+    thread,
+    time::{Duration, Instant},
+};
 
 #[derive(Clone)]
 pub struct Api {
@@ -58,22 +66,43 @@ pub struct Job {
 impl Api {
     pub fn new(address: &str, token: &str) -> Result<Self> {
         let base = Url::parse(address.trim()).context("Укажите HTTPS-адрес сервера")?;
-        ensure!(base.scheme() == "https" && base.host().is_some() && base.username().is_empty()
-            && base.password().is_none() && base.path() == "/" && base.query().is_none()
-            && base.fragment().is_none(), "Укажите HTTPS-адрес сервера без пути");
+        ensure!(
+            base.scheme() == "https"
+                && base.host().is_some()
+                && base.username().is_empty()
+                && base.password().is_none()
+                && base.path() == "/"
+                && base.query().is_none()
+                && base.fragment().is_none(),
+            "Укажите HTTPS-адрес сервера без пути"
+        );
         let token = token.trim();
-        ensure!(token.len() >= 32 && token.bytes().all(|byte| byte.is_ascii_graphic()), "Введите ключ доступа");
-        let http = Client::builder().redirect(Policy::none())
-            .connect_timeout(Duration::from_secs(6)).timeout(Duration::from_secs(30)).build()?;
-        Ok(Self { http, base, token: token.into() })
+        ensure!(
+            token.len() >= 32 && token.bytes().all(|byte| byte.is_ascii_graphic()),
+            "Введите ключ доступа"
+        );
+        let http = Client::builder()
+            .redirect(Policy::none())
+            .connect_timeout(Duration::from_secs(6))
+            .timeout(Duration::from_secs(30))
+            .build()?;
+        Ok(Self {
+            http,
+            base,
+            token: token.into(),
+        })
     }
 
     pub fn get(&self, path: &str) -> RequestBuilder {
-        self.http.get(self.base.join(path).expect("internal server path")).bearer_auth(&self.token)
+        self.http
+            .get(self.base.join(path).expect("internal server path"))
+            .bearer_auth(&self.token)
     }
 
     fn post(&self, path: &str) -> RequestBuilder {
-        self.http.post(self.base.join(path).expect("internal server path")).bearer_auth(&self.token)
+        self.http
+            .post(self.base.join(path).expect("internal server path"))
+            .bearer_auth(&self.token)
     }
 
     pub fn search(&self, query: &str) -> Result<Vec<Movie>> {
@@ -95,7 +124,10 @@ impl Api {
     pub fn queue(&self, source: &Source) -> Result<Job> {
         let job: Job = match source {
             Source::Rezka(selection) => decode(self.post("/api/jobs").json(selection)),
-            Source::YouTube(id) => decode(self.post("/api/youtube/jobs").json(&json!({"video_id": id}))),
+            Source::YouTube(id) => decode(
+                self.post("/api/youtube/jobs")
+                    .json(&json!({"video_id": id})),
+            ),
         }?;
         ensure!(valid_id(&job.id), "Сервер вернул неверный идентификатор");
         Ok(job)
@@ -113,7 +145,9 @@ impl Api {
                     return Ok(job);
                 }
                 "failed" => bail!("Сервер не смог подготовить видео"),
-                _ if Instant::now() >= deadline => bail!("Сервер ещё готовит видео. Повторите попытку."),
+                _ if Instant::now() >= deadline => {
+                    bail!("Сервер ещё готовит видео. Повторите попытку.")
+                }
                 _ => thread::sleep(Duration::from_secs(1)),
             }
             job = decode(self.get(&path))?;
@@ -126,33 +160,50 @@ fn decode<T: DeserializeOwned>(request: RequestBuilder) -> Result<T> {
     let response = request.send().context("Ошибка соединения с сервером")?;
     let status = response.status();
     if !status.is_success() {
-        let message = response.json::<serde_json::Value>().ok()
+        let message = response
+            .json::<serde_json::Value>()
+            .ok()
             .and_then(|body| body["error"].as_str().map(str::to_owned));
-        bail!("{}", message.unwrap_or_else(|| format!("Сервер ответил {status}")));
+        bail!(
+            "{}",
+            message.unwrap_or_else(|| format!("Сервер ответил {status}"))
+        );
     }
     response.json().context("Сервер вернул неожиданный ответ")
 }
 
 pub fn valid_id(id: &str) -> bool {
-    id.len() == 64 && id.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    id.len() == 64
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
 pub fn youtube_id(input: &str) -> Option<String> {
     let url = Url::parse(input.trim()).ok()?;
-    if !matches!(url.scheme(), "https" | "http") { return None; }
+    if !matches!(url.scheme(), "https" | "http") {
+        return None;
+    }
     let mut parts = url.path_segments()?;
     let first = parts.next()?;
     let candidate = match url.host_str()? {
         "youtu.be" => first.to_owned(),
         "youtube.com" | "www.youtube.com" | "m.youtube.com" => match first {
-            "watch" => url.query_pairs().find(|(key, _)| key == "v")?.1.into_owned(),
+            "watch" => url
+                .query_pairs()
+                .find(|(key, _)| key == "v")?
+                .1
+                .into_owned(),
             "shorts" | "live" | "embed" => parts.next()?.to_owned(),
             _ => return None,
         },
         _ => return None,
     };
-    (candidate.len() == 11 && candidate.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-')))
-        .then_some(candidate)
+    (candidate.len() == 11
+        && candidate
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-')))
+    .then_some(candidate)
 }
 
 #[cfg(test)]
@@ -161,9 +212,18 @@ mod tests {
 
     #[test]
     fn accepts_youtube_links_and_rejects_lookalike_hosts() {
-        assert_eq!(youtube_id("https://www.youtube.com/watch?v=aqz-KE-bpKQ&t=12").as_deref(), Some("aqz-KE-bpKQ"));
-        assert_eq!(youtube_id("https://youtu.be/aqz-KE-bpKQ?si=1").as_deref(), Some("aqz-KE-bpKQ"));
-        assert_eq!(youtube_id("https://youtube.com.evil.invalid/watch?v=aqz-KE-bpKQ"), None);
+        assert_eq!(
+            youtube_id("https://www.youtube.com/watch?v=aqz-KE-bpKQ&t=12").as_deref(),
+            Some("aqz-KE-bpKQ")
+        );
+        assert_eq!(
+            youtube_id("https://youtu.be/aqz-KE-bpKQ?si=1").as_deref(),
+            Some("aqz-KE-bpKQ")
+        );
+        assert_eq!(
+            youtube_id("https://youtube.com.evil.invalid/watch?v=aqz-KE-bpKQ"),
+            None
+        );
         assert_eq!(youtube_id("https://youtu.be/%2e%2e"), None);
     }
 }
