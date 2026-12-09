@@ -9,6 +9,7 @@ use std::{
     collections::HashMap,
     fs,
     io::{Cursor, Read},
+    ops::RangeInclusive,
     path::PathBuf,
     sync::mpsc::{self, Receiver, Sender},
     thread,
@@ -19,7 +20,10 @@ const PRIMARY: Color32 = Color32::from_rgb(160, 224, 197);
 const INK: Color32 = Color32::from_rgb(0, 56, 39);
 const BACKGROUND: Color32 = Color32::from_rgb(15, 23, 20);
 const SURFACE: Color32 = Color32::from_rgb(29, 42, 37);
+const FIELD: Color32 = Color32::from_rgb(19, 31, 26);
+const TEXT: Color32 = Color32::from_rgb(233, 244, 238);
 const MUTED: Color32 = Color32::from_rgb(189, 208, 197);
+const OUTLINE: Color32 = Color32::from_rgb(117, 148, 132);
 const ERROR: Color32 = Color32::from_rgb(255, 180, 170);
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -113,13 +117,28 @@ impl App {
         style.visuals = egui::Visuals::dark();
         style.visuals.panel_fill = BACKGROUND;
         style.visuals.window_fill = SURFACE;
+        style.visuals.extreme_bg_color = FIELD;
+        style.visuals.widgets.noninteractive.fg_stroke.color = TEXT;
         style.visuals.selection.bg_fill = Color32::from_rgb(38, 75, 61);
-        style.visuals.widgets.inactive.bg_fill = SURFACE;
+        style.visuals.selection.stroke.color = PRIMARY;
+        style.visuals.hyperlink_color = PRIMARY;
+        style.visuals.widgets.inactive.bg_fill = Color32::from_rgb(43, 62, 53);
+        style.visuals.widgets.inactive.weak_bg_fill = style.visuals.widgets.inactive.bg_fill;
+        style.visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0_f32, OUTLINE);
+        style.visuals.widgets.inactive.fg_stroke.color = TEXT;
         style.visuals.widgets.hovered.bg_fill = Color32::from_rgb(45, 70, 59);
+        style.visuals.widgets.hovered.weak_bg_fill = style.visuals.widgets.hovered.bg_fill;
+        style.visuals.widgets.hovered.fg_stroke.color = TEXT;
         style.visuals.widgets.active.bg_fill = Color32::from_rgb(57, 87, 75);
+        style.visuals.widgets.active.weak_bg_fill = style.visuals.widgets.active.bg_fill;
+        style.visuals.widgets.active.fg_stroke.color = TEXT;
         style.visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0_f32, PRIMARY);
         style.spacing.item_spacing = Vec2::new(10.0, 10.0);
         style.spacing.interact_size = Vec2::new(40.0, 34.0);
+        style.spacing.scroll = egui::style::ScrollStyle {
+            foreground_color: true,
+            ..egui::style::ScrollStyle::solid()
+        };
         for (text_style, size) in [
             (egui::TextStyle::Body, 15.0),
             (egui::TextStyle::Button, 15.0),
@@ -329,49 +348,34 @@ impl App {
     }
 
     fn settings_ui(&mut self, ui: &mut egui::Ui) {
-        card(ui, |ui| {
-            ui.set_max_width(590.0);
-            ui.heading("Подключение");
-            ui.label("HTTPS-адрес сервера");
-            if ui
-                .add(egui::TextEdit::singleline(&mut self.settings.server).desired_width(420.0))
-                .changed()
-            {
-                self.token.clear();
-            }
-            ui.label("Ключ доступа");
-            ui.add(
-                egui::TextEdit::singleline(&mut self.token)
-                    .password(true)
-                    .desired_width(420.0),
-            );
-            ui.add_space(8.0);
-            ui.heading("Буфер в дороге");
-            ui.label(format!("Перед стартом · {} с", self.settings.start));
-            ui.add(egui::Slider::new(&mut self.settings.start, 2..=30).show_value(false));
-            ui.label(format!(
-                "Запас вперёд · {}",
-                clock(self.settings.ahead as u64)
-            ));
-            ui.add(
-                egui::Slider::new(&mut self.settings.ahead, 30..=1200)
-                    .step_by(30.0)
-                    .show_value(false),
-            );
-            if primary(ui, "Сохранить настройки").clicked() {
-                self.reset_status();
-                match self.save() {
-                    Ok(()) => {
-                        self.page = Page::Rezka;
-                        self.status = "Настройки сохранены".into();
-                    }
-                    Err(error) => {
-                        self.error = true;
-                        self.status = error.to_string();
-                    }
+        let width = ui.available_width().min(930.0);
+        ui.set_max_width(width);
+        ui.spacing_mut().item_spacing.y = 7.0;
+        ui.heading("Настройки");
+        ui.add_space(4.0);
+        if width >= 760.0 {
+            ui.columns(2, |columns| {
+                self.connection_settings(&mut columns[0]);
+                self.buffer_settings(&mut columns[1]);
+            });
+        } else {
+            self.connection_settings(ui);
+            self.buffer_settings(ui);
+        }
+        ui.add_space(6.0);
+        if primary(ui, "Сохранить настройки").clicked() {
+            self.reset_status();
+            match self.save() {
+                Ok(()) => {
+                    self.page = Page::Rezka;
+                    self.status = "Настройки сохранены".into();
+                }
+                Err(error) => {
+                    self.error = true;
+                    self.status = error.to_string();
                 }
             }
-        });
+        }
         if !self.mpv_available {
             ui.label("Для просмотра нужен mpv. Положите mpv.exe рядом с программой или добавьте его в PATH.");
             ui.hyperlink_to("Скачать mpv", "https://mpv.io/installation/");
@@ -379,6 +383,40 @@ impl App {
                 self.mpv_available = mpv_path().is_some();
             }
         }
+    }
+
+    fn connection_settings(&mut self, ui: &mut egui::Ui) {
+        card(ui, |ui| {
+            section_title(ui, "Подключение");
+            if setting_field(ui, "HTTPS-адрес сервера", &mut self.settings.server, false).changed()
+            {
+                self.token.clear();
+            }
+            setting_field(ui, "Ключ доступа", &mut self.token, true);
+        });
+    }
+
+    fn buffer_settings(&mut self, ui: &mut egui::Ui) {
+        card(ui, |ui| {
+            section_title(ui, "Буфер в дороге");
+            buffer_slider(
+                ui,
+                "Перед стартом",
+                &mut self.settings.start,
+                2..=30,
+                1.0,
+                |value| format!("{value} с"),
+            );
+            ui.add_space(2.0);
+            buffer_slider(
+                ui,
+                "Запас вперёд",
+                &mut self.settings.ahead,
+                30..=1200,
+                30.0,
+                |value| clock(value.into()),
+            );
+        });
     }
 
     fn save(&self) -> Result<()> {
@@ -670,12 +708,112 @@ impl eframe::App for App {
 }
 
 fn primary(ui: &mut egui::Ui, title: &str) -> egui::Response {
-    ui.add(
-        egui::Button::new(RichText::new(title).color(INK).strong())
-            .fill(PRIMARY)
-            .corner_radius(18)
-            .min_size(Vec2::new(95.0, 36.0)),
+    ui.scope(|ui| {
+        ui.spacing_mut().button_padding = Vec2::new(15.0, 8.0);
+        ui.add(
+            egui::Button::new(RichText::new(title).color(INK).strong())
+                .fill(PRIMARY)
+                .corner_radius(19)
+                .min_size(Vec2::new(95.0, 38.0)),
+        )
+    })
+    .inner
+}
+
+fn section_title(ui: &mut egui::Ui, title: &str) {
+    ui.label(RichText::new(title).size(20.0).strong());
+}
+
+fn setting_field(
+    ui: &mut egui::Ui,
+    title: &str,
+    value: &mut String,
+    password: bool,
+) -> egui::Response {
+    let label = ui.label(RichText::new(title).color(MUTED));
+    ui.add_sized(
+        [ui.available_width(), 40.0],
+        egui::TextEdit::singleline(value)
+            .password(password)
+            .hint_text(if password {
+                "Вставьте ключ доступа"
+            } else {
+                "https://"
+            })
+            .margin(egui::Margin::symmetric(12, 9)),
     )
+    .labelled_by(label.id)
+}
+
+fn buffer_slider(
+    ui: &mut egui::Ui,
+    title: &str,
+    value: &mut u32,
+    range: RangeInclusive<u32>,
+    step: f64,
+    format: impl Fn(u32) -> String,
+) {
+    let label = ui
+        .horizontal(|ui| {
+            let label = ui.label(RichText::new(title).strong());
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                Frame::new()
+                    .fill(Color32::from_rgb(35, 66, 54))
+                    .corner_radius(12)
+                    .inner_margin(egui::Margin::symmetric(10, 4))
+                    .show(ui, |ui| {
+                        ui.label(RichText::new(format(*value)).strong().color(PRIMARY))
+                    });
+            });
+            label
+        })
+        .inner;
+    ui.scope(|ui| {
+        let width = ui.available_width();
+        let style = ui.style_mut();
+        style.spacing.slider_width = width;
+        style.spacing.slider_rail_height = 8.0;
+        style.spacing.interact_size.y = 30.0;
+        style.visuals.selection.bg_fill = PRIMARY;
+        style.visuals.widgets.inactive.bg_fill = Color32::from_rgb(92, 124, 109);
+        for state in [
+            &mut style.visuals.widgets.inactive,
+            &mut style.visuals.widgets.hovered,
+            &mut style.visuals.widgets.active,
+        ] {
+            state.corner_radius = egui::CornerRadius::same(7);
+            state.fg_stroke = egui::Stroke::new(3.0_f32, PRIMARY);
+        }
+        style.visuals.widgets.hovered.bg_fill = PRIMARY;
+        style.visuals.widgets.active.bg_fill = PRIMARY;
+        let response = ui
+            .add(
+                egui::Slider::new(value, range.clone())
+                    .step_by(step)
+                    .show_value(false)
+                    .trailing_fill(true)
+                    .handle_shape(egui::style::HandleShape::Rect { aspect_ratio: 0.48 }),
+            )
+            .labelled_by(label.id);
+        if response.has_focus() {
+            ui.painter().rect_stroke(
+                response.rect.expand(2.0),
+                10.0,
+                egui::Stroke::new(1.0_f32, PRIMARY),
+                egui::StrokeKind::Outside,
+            );
+        }
+    });
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new(format(*range.start()))
+                .size(13.0)
+                .color(MUTED),
+        );
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.label(RichText::new(format(*range.end())).size(13.0).color(MUTED));
+        });
+    });
 }
 
 fn card(ui: &mut egui::Ui, contents: impl FnOnce(&mut egui::Ui)) {
