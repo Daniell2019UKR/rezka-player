@@ -117,7 +117,7 @@ impl App {
         style.visuals.widgets.inactive.bg_fill = SURFACE;
         style.visuals.widgets.hovered.bg_fill = Color32::from_rgb(45, 70, 59);
         style.visuals.widgets.active.bg_fill = Color32::from_rgb(57, 87, 75);
-        style.visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0, PRIMARY);
+        style.visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0_f32, PRIMARY);
         style.spacing.item_spacing = Vec2::new(10.0, 10.0);
         style.spacing.interact_size = Vec2::new(40.0, 34.0);
         for (text_style, size) in [
