@@ -20,14 +20,16 @@ Android-плеер на Jetpack Compose с Material 3 Expressive и сервер
 
 1. Создайте доступный на запись каталог для кэша на диске с достаточным местом.
 2. Скопируйте `.env.example` в `.env`. Укажите каталог, UID/GID его владельца, разрешённые зеркала в `REZKA_MIRRORS` и случайный ключ от 32 символов. Для генерации ключа подойдёт `openssl rand -hex 32`.
-3. Запустите `docker compose up -d --build`. HTTP API слушает только loopback. Для Caddy в Docker создайте сеть `docker network create --internal rezka-player-ingress`, подключите к ней Caddy и добавьте `-f compose.caddy.yaml` после `-f compose.yaml`. Возьмите пример виртуального хоста из `deploy/Caddyfile.example`. Если используется WARP, передайте `-f compose.warp.yaml` перед файлом Caddy.
+3. Запустите `docker compose up -d --build`. HTTP API публикуется только на loopback. Для Caddy в Docker создайте сеть `docker network create --internal rezka-player-ingress`, подключите к ней Caddy и добавьте `-f compose.caddy.yaml` после `-f compose.yaml`. Возьмите пример виртуального хоста из `deploy/Caddyfile.example`.
 4. В приложении введите HTTPS-адрес и ключ. Начните с поиска фильма или ссылки на карточку.
 
 Лимиты кэша задают `PLAYER_CACHE_GIB` для всего кэша и `PLAYER_ITEM_GIB` для одного видео. По умолчанию это 128 и 32 ГиБ соответственно.
 
 Каталог, эпизоды, озвучки и список разрешений получаются через код Rust-бота [rezka-telegram-bot](https://github.com/Daniell2019UKR/rezka-telegram-bot). Контейнер Chromium используется для карточек, которым нужен браузерный плеер.
 
-На сервере с уже запущенным WARP от Telegram-бота укажите `REZKA_PROXIES=http://warp:1080` и запустите `docker compose -f compose.yaml -f compose.warp.yaml up -d --build`.
+Перед запуском приложения и ChromeDriver контейнеры применяют правила nftables и сбрасывают привилегии. Исходящий HTTP(S)-трафик ограничен публичными IPv4-адресами. Плеер обращается к ChromeDriver через Unix-сокет в выделенном Docker-томе. IPv6 и WARP Telegram-бота отключены для этого стека.
+
+Для Chromium используются песочница с пользовательскими пространствами имён Linux и [профиль seccomp Playwright](https://github.com/microsoft/playwright/blob/v1.51.1/utils/docker/seccomp_profile.json). На хосте должна быть разрешена работа непривилегированных пользовательских пространств имён для контейнера Chromium.
 
 ## Сборка
 

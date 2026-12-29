@@ -16,18 +16,27 @@ pub struct Session<'a> {
 
 impl Browser {
     pub fn new(endpoint: &str) -> Result<Self> {
+        let client = Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(25));
+        #[cfg(unix)]
+        if endpoint.starts_with('/') {
+            return Ok(Self {
+                client: client.unix_socket(endpoint).build()?,
+                endpoint: Url::parse("http://localhost/")?,
+            });
+        }
         Ok(Self {
-            client: Client::builder()
-                .no_proxy()
-                .timeout(Duration::from_secs(25))
-                .build()?,
+            client: client.build()?,
             endpoint: Url::parse(endpoint)?,
         })
     }
 
     pub async fn session(&self, proxy: Option<&Url>) -> Result<Session<'_>> {
         let mut args = vec![
-            "--no-sandbox".to_owned(),
+            "--disable-setuid-sandbox".to_owned(),
+            "--remote-debugging-pipe".into(),
             "--mute-audio".into(),
             "--blink-settings=imagesEnabled=false".into(),
         ];
