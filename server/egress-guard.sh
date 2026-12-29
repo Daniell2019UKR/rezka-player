@@ -36,6 +36,7 @@ table inet rezka_egress {
     chain input {
         type filter hook input priority filter; policy drop;
         ct state established,related accept
+        iifname lo ip daddr 127.0.0.11 accept
         $ingress
     }
     chain output {
@@ -43,6 +44,8 @@ table inet rezka_egress {
         ct direction reply ct state established,related accept
         ip daddr 127.0.0.11 udp dport 53 accept
         ip daddr 127.0.0.11 tcp dport 53 accept
+        ip daddr { 1.1.1.1, 9.9.9.9 } udp dport 53 accept
+        ip daddr { 1.1.1.1, 9.9.9.9 } tcp dport 53 accept
         $control
         ip daddr @nonpublic_v4 reject
         meta nfproto ipv4 tcp dport { 80, 443 } accept

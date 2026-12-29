@@ -27,7 +27,7 @@ Android-плеер на Jetpack Compose с Material 3 Expressive и сервер
 
 Каталог, эпизоды, озвучки и список разрешений получаются через код Rust-бота [rezka-telegram-bot](https://github.com/Daniell2019UKR/rezka-telegram-bot). Контейнер Chromium используется для карточек, которым нужен браузерный плеер.
 
-Перед запуском приложения и ChromeDriver контейнеры применяют правила nftables и сбрасывают привилегии. Исходящий HTTP(S)-трафик ограничен публичными IPv4-адресами. Плеер обращается к ChromeDriver через Unix-сокет в выделенном Docker-томе. IPv6 и WARP Telegram-бота отключены для этого стека.
+Перед запуском приложения и ChromeDriver контейнеры применяют правила nftables и сбрасывают привилегии. Исходящий HTTP(S)-трафик ограничен публичными IPv4-адресами. Docker пересылает DNS-запросы на 1.1.1.1 и 9.9.9.9. Плеер обращается к ChromeDriver через Unix-сокет в выделенном Docker-томе. IPv6 и WARP Telegram-бота отключены для этого стека.
 
 Для Chromium используются песочница с пользовательскими пространствами имён Linux и [профиль seccomp Playwright](https://github.com/microsoft/playwright/blob/v1.51.1/utils/docker/seccomp_profile.json). На хосте должна быть разрешена работа непривилегированных пользовательских пространств имён для контейнера Chromium.
 
